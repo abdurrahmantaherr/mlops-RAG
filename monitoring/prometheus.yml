@@ -1,0 +1,30 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 10s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+# dns_sd_configs resolves the Compose service name to one A record per replica, so every
+# replica is scraped individually and new replicas appear within `refresh_interval`.
+scrape_configs:
+  - job_name: gateway
+    dns_sd_configs: [{ names: [gateway], type: A, port: 8000, refresh_interval: 5s }]
+  - job_name: retrieval
+    dns_sd_configs: [{ names: [retrieval], type: A, port: 8000, refresh_interval: 5s }]
+  - job_name: embedding
+    dns_sd_configs: [{ names: [embedding], type: A, port: 8000, refresh_interval: 5s }]
+  - job_name: generation
+    dns_sd_configs: [{ names: [generation], type: A, port: 8000, refresh_interval: 5s }]
+  - job_name: mock-llm
+    dns_sd_configs: [{ names: [mock-llm], type: A, port: 8000, refresh_interval: 5s }]
+  - job_name: qdrant            # native Qdrant metrics (REST latency, memory, collections)
+    metrics_path: /metrics
+    static_configs: [{ targets: ["qdrant:6333"] }]
+  - job_name: cadvisor          # per-container CPU / memory
+    static_configs: [{ targets: ["cadvisor:8080"] }]
+  - job_name: prometheus
+    static_configs: [{ targets: ["localhost:9090"] }]
+  # ingestion workers (offline pipeline) should expose /metrics on port 8000 as service "ingestion"
+  - job_name: ingestion
+    dns_sd_configs: [{ names: [ingestion], type: A, port: 8000, refresh_interval: 5s }]

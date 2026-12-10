@@ -1,0 +1,216 @@
+# Online pipeline + shared infrastructure + observability.
+#
+#   docker compose up --build -d                              # default: 2 replicas of each stateless service
+#   docker compose --profile mock up --build -d               # + simulated LLM (infra load tests, fault injection)
+#   docker compose up -d --scale embedding=4 --scale gateway=4 # scale independently at any time
+#
+# The offline (ingestion) pipeline is deployed from its own service block(s); see the marked
+# placeholder below. It must write to the same Qdrant collection (docs/INTERFACE_CONTRACT.md).
+
+x-app-env: &app-env
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  CACHE_ENABLED: ${CACHE_ENABLED:-true}
+  REDIS_URL: redis://redis:6379/0
+
+x-healthcheck: &py-health
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 20s
+
+services:
+  # ------------------------------------------------------------------ shared storage
+  qdrant:
+    image: ${QDRANT_IMAGE:-qdrant/qdrant:latest}
+    volumes:
+      - qdrant_storage:/qdrant/storage        # persistent vector storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ ONLINE pipeline
+  lb:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./lb/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"          # public entry point -> gateway replicas
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/lb-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  embedding:
+    build:
+      context: .
+      dockerfile: services/embedding/Dockerfile
+      args:
+        EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+    environment:
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-fastembed}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+    deploy:
+      replicas: ${EMBEDDING_REPLICAS:-2}
+      resources:
+        limits: { cpus: "1.0", memory: 1G }
+    healthcheck:
+      <<: *py-health
+      start_period: 60s
+    restart: unless-stopped
+
+  retrieval:
+    build: { context: ., dockerfile: services/retrieval/Dockerfile }
+    environment:
+      <<: *app-env
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-insurance_policies}
+      EMBEDDING_URL: http://lb:8001
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+    depends_on: [qdrant, redis, lb]
+    deploy:
+      replicas: ${RETRIEVAL_REPLICAS:-2}
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+    healthcheck: *py-health
+    restart: unless-stopped
+
+  generation:
+    build: { context: ., dockerfile: services/generation/Dockerfile }
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}            # secret: set in .env (git-ignored) or use LLM_API_KEY_FILE
+      LLM_MODEL: ${LLM_MODEL:-llama-3.3-70b-versatile}
+      LLM_ALLOWED_MODELS: ${LLM_ALLOWED_MODELS:-}
+      LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-8}
+      LLM_PRICE_IN_PER_M: ${LLM_PRICE_IN_PER_M:-0}
+      LLM_PRICE_OUT_PER_M: ${LLM_PRICE_OUT_PER_M:-0}
+    deploy:
+      replicas: ${GENERATION_REPLICAS:-2}
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+    healthcheck: *py-health
+    restart: unless-stopped
+
+  gateway:
+    build: { context: ., dockerfile: services/gateway/Dockerfile }
+    environment:
+      <<: *app-env
+      RETRIEVAL_URL: http://lb:8002
+      GENERATION_URL: http://lb:8003
+      MIN_RETRIEVAL_SCORE: ${MIN_RETRIEVAL_SCORE:-0.45}
+      DEFAULT_TOP_K: ${DEFAULT_TOP_K:-5}
+      MAX_INFLIGHT_QUERIES: ${MAX_INFLIGHT_QUERIES:-64}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+    depends_on: [lb]
+    deploy:
+      replicas: ${GATEWAY_REPLICAS:-2}
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+    healthcheck: *py-health
+    restart: unless-stopped
+
+  # Simulated OpenAI-compatible LLM. Start with `--profile mock` and set
+  # LLM_BASE_URL=http://mock-llm:8000/v1 in .env. Results are infrastructure-only.
+  mock-llm:
+    profiles: ["mock"]
+    build: { context: ., dockerfile: services/mock_llm/Dockerfile }
+    environment:
+      MOCK_LLM_LATENCY_MS: ${MOCK_LLM_LATENCY_MS:-400}
+    healthcheck: *py-health
+
+  # Stand-in for the offline pipeline so the online path can be demonstrated on its own.
+  # Replace/remove once the real ingestion workers are merged.
+  seed:
+    profiles: ["seed"]
+    build: { context: ., dockerfile: services/seed/Dockerfile }
+    environment:
+      EMBEDDING_URL: http://lb:8001
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-insurance_policies}
+    depends_on: [qdrant, lb]
+
+  # ---- OFFLINE pipeline (owned by the ingestion teammate) -----------------------------------
+  # ingestion:
+  #   build: ./ingestion
+  #   deploy: { replicas: 2 }
+  #   environment: { QDRANT_URL: http://qdrant:6333, EMBEDDING_URL: http://lb:8001 }
+  # --------------------------------------------------------------------------------------------
+
+  # ------------------------------------------------------------------ monitoring + logging
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports: ["${PROMETHEUS_PORT:-9090}:9090"]
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.2.0
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:3.2.0
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ./monitoring/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki]
+    restart: unless-stopped
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"        # read-only dashboards for graders; remove in production
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports: ["${GRAFANA_PORT:-3000}:3000"]
+    depends_on: [prometheus, loki]
+    restart: unless-stopped
+
+volumes:
+  qdrant_storage:
+  prometheus_data:
+  loki_data:
+  grafana_data:

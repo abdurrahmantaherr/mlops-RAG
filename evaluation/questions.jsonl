@@ -1,0 +1,10 @@
+{"id": "q01", "category": "simple_factual", "question": "What risks are covered under the motor insurance policy?", "reference_answer": null, "reference_sources": []}
+{"id": "q02", "category": "exclusions", "question": "What are the major exclusions under the home insurance policy?", "reference_answer": null, "reference_sources": []}
+{"id": "q03", "category": "simple_factual", "question": "Does international travel insurance cover medical emergencies?", "reference_answer": null, "reference_sources": []}
+{"id": "q04", "category": "simple_factual", "question": "What documents are required to submit a motor insurance claim?", "reference_answer": null, "reference_sources": []}
+{"id": "q05", "category": "complex_conditional", "question": "Does motor insurance cover damage caused by flooding?", "reference_answer": null, "reference_sources": []}
+{"id": "q06", "category": "cross_document", "question": "What is the difference between domestic and international travel insurance coverage?", "reference_answer": null, "reference_sources": []}
+{"id": "q07", "category": "complex_conditional", "question": "Under what circumstances can an insurance claim be rejected?", "reference_answer": null, "reference_sources": []}
+{"id": "q08", "category": "complex_conditional", "question": "Does home insurance cover theft? What conditions apply?", "reference_answer": null, "reference_sources": []}
+{"id": "q09", "category": "unanswerable", "question": "Does travel insurance cover damage to a spacecraft?", "reference_answer": null, "reference_sources": []}
+{"id": "q10", "category": "irrelevant", "question": "What is the price of Bitcoin today?", "reference_answer": null, "reference_sources": []}

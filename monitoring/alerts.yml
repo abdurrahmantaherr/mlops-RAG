@@ -1,0 +1,52 @@
+groups:
+  - name: rag-online
+    rules:
+      # 1) latency
+      - alert: HighQueryLatencyP95
+        expr: histogram_quantile(0.95, sum by (le) (rate(rag_query_duration_seconds_bucket[2m]))) > 5
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "p95 end-to-end query latency above 5s"
+          description: "p95 = {{ $value | humanizeDuration }} over the last 2 minutes."
+
+      # 2) error rate
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(rag_queries_total{outcome="error"}[2m]))
+            / clamp_min(sum(rate(rag_queries_total[2m])), 0.001) > 0.05
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "More than 5% of queries are failing"
+          description: "Error ratio = {{ $value | humanizePercentage }}."
+
+      # 3) service unavailable. Dead replicas drop out of DNS service discovery, so `up == 0`
+      #    alone would miss them; absent(up == 1) catches a whole tier disappearing.
+      - alert: ServiceTargetDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} replica {{ $labels.instance }} is down"
+      - alert: ServiceUnavailable
+        expr: absent(up{job="gateway"} == 1) or absent(up{job="retrieval"} == 1) or absent(up{job="embedding"} == 1) or absent(up{job="generation"} == 1)
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "A pipeline tier has no healthy replicas"
+
+      # extras
+      - alert: LLMApiFailures
+        expr: sum(rate(llm_requests_total{outcome=~"failed|client_error"}[2m])) > 0.1
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "LLM API calls are failing"
+      - alert: HighAbstentionRate
+        expr: |
+          sum(rate(rag_abstentions_total[10m])) / clamp_min(sum(rate(rag_queries_total[10m])), 0.001) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Over half of queries abstain; check the index or retrieval threshold"
