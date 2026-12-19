@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,/ask,"CatchResponseError('HTTP 429: {""detail"":""generation service error: LLM API unavailable, please retry later""}')",3,2026-12-19T08:35:25Z,2026-12-19T08:35:40Z

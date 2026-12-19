@@ -1,0 +1,46 @@
+{
+  "config": "A_gptoss120b_k5",
+  "model": "openai/gpt-oss-120b",
+  "top_k": 5,
+  "collection": "insurance_documents",
+  "questions": 50,
+  "errors": 0,
+  "faithfulness": 0.8679,
+  "answer_relevancy": 0.7692,
+  "context_precision": 0.7002,
+  "context_recall": 0.8133,
+  "answer_correctness": 0.4872,
+  "false_abstention_rate": 0.125,
+  "unanswerable_abstention_acc": 1.0,
+  "irrelevant_abstention_acc": 1.0,
+  "avg_latency_s": 0.9309,
+  "p50_latency_s": 0.862,
+  "p95_latency_s": 1.987,
+  "total_prompt_tokens": 63982,
+  "total_completion_tokens": 9287,
+  "total_cost_usd": 0.027708,
+  "wall_clock_s": 875.6,
+  "run_at": "2026-12-19T13:30:36",
+  "by_category": {
+    "simple_factual": {
+      "answer_correctness": 0.5441,
+      "faithfulness": 0.8974,
+      "context_recall": 0.9333
+    },
+    "complex_conditional": {
+      "answer_correctness": 0.4276,
+      "faithfulness": 0.8692,
+      "context_recall": 0.95
+    },
+    "cross_document": {
+      "answer_correctness": 0.4844,
+      "faithfulness": 0.7991,
+      "context_recall": 0.5533
+    },
+    "exclusions": {
+      "answer_correctness": 0.4415,
+      "faithfulness": 0.9416,
+      "context_recall": 0.7
+    }
+  }
+}

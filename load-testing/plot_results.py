@@ -32,8 +32,8 @@ charts = [
     ("avg_ms", "Average latency (ms)"),
     ("p95_ms", "P95 latency (ms)"),
     ("error_rate_pct", "Error rate (%)"),
-    ("cpu_total_pct", "CPU, all RAG containers (% of one core)"),
-    ("mem_total_mb", "Memory, all RAG containers (MB)"),
+    ("cpu_total_pct", "CPU, all stack containers (% of one core)"),
+    ("mem_total_mb", "Memory, all stack containers (MB)"),
 ]
 fig, axes = plt.subplots(2, 3, figsize=(16, 9))
 for ax, (metric, title) in zip(axes.flat, charts):
@@ -45,6 +45,7 @@ for ax, (metric, title) in zip(axes.flat, charts):
     ax.set_xscale("log")
     ax.set_xticks([1, 10, 25, 50, 100])
     ax.get_xaxis().set_major_formatter(matplotlib.ticker.ScalarFormatter())
+    ax.set_ylim(bottom=0)
     ax.grid(alpha=0.3)
     ax.legend()
 fig.suptitle(f"RAGOps load test ({label}) - 1 vs 2 vs 4 replicas", fontsize=14)

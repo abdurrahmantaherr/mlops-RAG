@@ -55,7 +55,7 @@ Status legend: ✅ completed and verified · 🟡 partially completed · ❌ not
 
 | Demonstration | Evidence | Status |
 |---|---|---|
-| Horizontal scaling + load balancing across replicas | load-test matrix: per-replica request split columns; Grafana per-replica panel | ✅ |
+| Horizontal scaling + load balancing across replicas | per-replica request split at 100 users within ±4 % of even (report §3); Grafana per-replica panel | ✅ |
 | Persistent Qdrant storage + sharding/replication | named volumes `qdrant_node1..3`; collection cluster info; node-failure test | ✅ |
 | REST communication between services | all inter-service calls are REST through nginx | ✅ |
 | Offline/online separation; availability during ingestion | reliability scenario 9 | ✅ |
@@ -78,7 +78,7 @@ Status legend: ✅ completed and verified · 🟡 partially completed · ❌ not
 | Qdrant statistics | `collection_points`, REST latency, replica health | 🟡 storage size not exported by Qdrant metrics (memory shown instead) |
 | LLM API cost | `ragops_llm_cost_usd_total` | ✅ |
 | Structured logs with request IDs, timings, errors, doc IDs, LLM failures | JSON logs → Alloy → Loki; `scripts/trace_request.py` | ✅ |
-| ≥ 3 alerts (latency, error rate, unavailability) | 6 rules in `monitoring/prometheus/alerts.yml` | ✅ |
+| ≥ 3 alerts (latency, error rate, unavailability) | 6 rules in `monitoring/prometheus/alerts.yml`; `NoHealthyReplicas` + `ServiceDown` observed firing (reliability scenario 11) | ✅ |
 
 ## 7–9. Evaluation, load testing, reliability
 
@@ -89,16 +89,16 @@ See [REPORT.md](REPORT.md) for measured numbers.
 | Automated evaluation pipeline | `evaluation/run_eval.py` | ✅ |
 | ≥ 50 questions in required categories with references and sources | `evaluation/eval_dataset.json` (15/10/10/5/5/5) | 🟡 references drafted from extracted text; **student must manually verify** (`verified: false`) |
 | Separate abstention evaluation | `unanswerable_abstention_acc`, `irrelevant_abstention_acc` | ✅ |
-| ≥ 3 parameters investigated | chunk size, overlap, top-k (retrieval), LLM model (end-to-end) | ✅ |
-| Load test 1/2/4 replicas × 1/10/25/50/100 users | `load-testing/results/matrix/mock_summary.csv` + graphs | ✅ (simulated LLM, as allowed) |
-| Real end-to-end results reported separately; LLM rate limits documented | `real_summary.csv`, report §5 | ✅ |
-| Reliability scenarios | `reliability/results.md` | ✅ |
+| ≥ 3 parameters investigated | chunk size (256/512/1024), overlap (0/10/20 %), top-k (3/5/10), LLM (gpt-oss-120b vs 20b); answer correctness reported — `evaluation/results/`, report §6 | ✅ |
+| Load test 1/2/4 replicas × 1/10/25/50/100 users | `load-testing/results/matrix/mock_final_summary.csv` + `mock_final_comparison.png`: 10 100 requests, 0 failures; throughput, avg/median/P95/P99, CPU, memory, bottleneck analysis (report §4) | ✅ (simulated LLM, as allowed) |
+| Real end-to-end results reported separately; LLM rate limits documented | `load-testing/results/matrix/real_summary.csv`, report §4.5 (Groq: 10 req/min, 100 req/day, 8 K tokens/min) | ✅ |
+| Reliability scenarios | `reliability/results.md`: 11 / 11 pass | ✅ |
 
 ## 10. Submission
 
 | Item | Status |
 |---|---|
-| GitHub repository with source, diagram, Dockerfiles, Compose | 🟡 local git repo ready; **you must push it to GitHub** |
+| GitHub repository with source, diagram, Dockerfiles, Compose | ✅ <https://github.com/abdurrahmantaherr/mlops-RAG> (branch `main`) |
 | README: install, deploy, API, dataset, evaluation questions | ✅ |
 | Grafana / logging **Live URL** | ❌ manual: the stack runs locally; expose port 3000 with a tunnel (e.g. Cloudflare Tunnel / ngrok) or deploy to a VM on demo day |
 | Load-testing scripts and results; evaluation scripts and results | ✅ |
