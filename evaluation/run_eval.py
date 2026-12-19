@@ -22,6 +22,8 @@ Usage (PowerShell, project root):
   python evaluation\\run_eval.py retrieval --collections insurance_documents exp_c512_o10 --top-k 3 5 10
   # end-to-end evaluation through the gateway
   python evaluation\\run_eval.py e2e --name A_gptoss120b_k5 --model openai/gpt-oss-120b --top-k 5
+  # re-score saved answers after the reference dataset changed (no LLM calls)
+  python evaluation\\run_eval.py rescore
 Results go to evaluation/results/.
 """
 
@@ -143,10 +145,21 @@ def faithfulness(answer, contexts, lexical_min=0.7, semantic_min=0.6):
     return supported / len(sentences)
 
 
-def context_scores(retrieved, sources, doc_names):
-    """Ragas-style context precision (average precision) and recall over (doc, page) sources."""
+def context_scores(retrieved, sources, data):
+    """Ragas-style context precision (average precision) and recall over (doc, page) sources.
+
+    Pages listed in the dataset's "duplicate_pages" (a second scan of the same form) count as the
+    original page, so retrieving the identical text from the duplicate is not scored as a miss.
+    """
+    doc_names = data["documents"]
+    same = {(doc_names[d], int(dup)): orig for d, m in data.get("duplicate_pages", {}).items() for dup, orig in m.items()}
+
+    def page_of(c):
+        key = (c["document_name"], c["page_number"])
+        return (key[0], same.get(key, key[1]))
+
     ref = {(doc_names[s["doc"]], s["page"]) for s in sources}
-    rel = [(c["document_name"], c["page_number"]) in ref for c in retrieved]
+    rel = [page_of(c) in ref for c in retrieved]
     if not ref:
         return None, None
     hits, ap = 0, 0.0
@@ -155,7 +168,7 @@ def context_scores(retrieved, sources, doc_names):
             hits += 1
             ap += hits / k
     precision = ap / hits if hits else 0.0
-    found = {(c["document_name"], c["page_number"]) for c in retrieved} & ref
+    found = {page_of(c) for c in retrieved} & ref
     recall = len(found) / len(ref)
     return precision, recall
 
@@ -178,7 +191,6 @@ def pctl(xs, q):
 
 # ---------------------------------------------------------------- retrieval experiment
 def run_retrieval(args, data):
-    doc_names = data["documents"]
     qs = [q for q in data["questions"] if q["category"] in ANSWERABLE]
     rows = []
     for coll in args.collections:
@@ -186,14 +198,15 @@ def run_retrieval(args, data):
             prec, rec, lat, top1, ctx_words = [], [], [], [], []
             for q in qs:
                 t0 = time.perf_counter()
-                r = post(f"{RETRIEVAL}/search", {"question": q["question"], "top_k": k, "collection": coll})
+                r = post(f"{RETRIEVAL}/search", {"question": q["question"], "top_k": k, "collection": coll,
+                                                 "route_documents": args.routing == "on"})
                 lat.append(time.perf_counter() - t0)
-                p, rc = context_scores(r["results"], q["sources"], doc_names)
+                p, rc = context_scores(r["results"], q["sources"], data)
                 prec.append(p)
                 rec.append(rc)
                 top1.append(r["results"][0]["score"] if r["results"] else None)
                 ctx_words.append(sum(len(c["text"].split()) for c in r["results"]))
-            row = {"collection": coll, "top_k": k, "questions": len(qs),
+            row = {"collection": coll, "routing": args.routing, "top_k": k, "questions": len(qs),
                    "context_precision": mean(prec), "context_recall": mean(rec),
                    "mean_top1_score": mean(top1), "avg_latency_ms": round(1000 * statistics.mean(lat), 1),
                    "p95_latency_ms": round(1000 * pctl(lat, 0.95), 1),
@@ -231,7 +244,7 @@ def ask(q, args):
     return {"_error": "gave up", "_wall": 0}
 
 
-def evaluate_one(q, body, doc_names):
+def evaluate_one(q, body, data):
     answer = body.get("answer", "")
     abstained = bool(body.get("abstained")) or is_abstention(answer)
     answerable = q["category"] in ANSWERABLE
@@ -248,7 +261,7 @@ def evaluate_one(q, body, doc_names):
     if answerable:
         # Retrieved context is re-fetched (same retrieval call the gateway made)
         ctx = body.get("_contexts", [])
-        p, r = context_scores(ctx, q["sources"], doc_names)
+        p, r = context_scores(ctx, q["sources"], data)
         row["context_precision"], row["context_recall"] = p, r
         if not abstained:
             clean = strip_citations(answer)
@@ -262,43 +275,14 @@ def evaluate_one(q, body, doc_names):
     return row
 
 
-def run_e2e(args, data):
-    doc_names = data["documents"]
-    qs = data["questions"]
-    if args.limit:
-        qs = qs[:args.limit]
-    results = []
-
-    def work(q):
-        # context used for precision/recall: same query against retrieval
-        ctx = post(f"{RETRIEVAL}/search", {"question": q["question"], "top_k": args.top_k,
-                                           "collection": args.collection})["results"]
-        body = ask(q, args)
-        body["_contexts"] = ctx
-        row = evaluate_one(q, body, doc_names)
-        print(f"  {q['id']} {q['category'][:12]:12s} abst={row['abstained']!s:5s} "
-              f"err={row['error'] or '-'} lat={row['latency_s']}")
-        if args.pacing:
-            time.sleep(args.pacing)
-        return row
-
-    t0 = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        results = list(pool.map(work, qs))
-    wall = time.perf_counter() - t0
-
-    out_jsonl = RESULTS / f"{args.name}_answers.jsonl"
-    with open(out_jsonl, "w", encoding="utf-8") as fh:
-        for r in results:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-
+def summarise(results, name, model, top_k, collection, wall_clock_s, run_at):
     ok = [r for r in results if not r["error"]]
     ans = [r for r in ok if r["category"] in ANSWERABLE]
     neg = [r for r in ok if r["category"] not in ANSWERABLE]
     lat = [r["latency_s"] for r in ok if r["latency_s"] is not None]
     summary = {
-        "config": args.name, "model": args.model or "default", "top_k": args.top_k,
-        "collection": args.collection or "insurance_documents",
+        "config": name, "model": model, "top_k": top_k,
+        "collection": collection,
         "questions": len(results), "errors": len(results) - len(ok),
         "faithfulness": mean(r.get("faithfulness") for r in ans),
         "answer_relevancy": mean(r.get("answer_relevancy") for r in ans),
@@ -312,8 +296,8 @@ def run_e2e(args, data):
         "total_prompt_tokens": sum(r.get("prompt_tokens") or 0 for r in ok),
         "total_completion_tokens": sum(r.get("completion_tokens") or 0 for r in ok),
         "total_cost_usd": round(sum(r.get("cost_usd") or 0 for r in ok), 6),
-        "wall_clock_s": round(wall, 1),
-        "run_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "wall_clock_s": wall_clock_s,
+        "run_at": run_at,
     }
     by_cat = {}
     for cat in ["simple_factual", "complex_conditional", "cross_document", "exclusions"]:
@@ -322,17 +306,114 @@ def run_e2e(args, data):
                        "faithfulness": mean(r.get("faithfulness") for r in rs),
                        "context_recall": mean(r.get("context_recall") for r in rs)}
     summary["by_category"] = by_cat
-    print(json.dumps(summary, indent=2))
-    with open(RESULTS / f"{args.name}_summary.json", "w", encoding="utf-8") as fh:
+    return summary
+
+
+def save_e2e(results, summary):
+    """Write per-question answers, the JSON summary and this config's row of e2e_summary.csv."""
+    name = summary["config"]
+    with open(RESULTS / f"{name}_answers.jsonl", "w", encoding="utf-8") as fh:
+        for r in results:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+    with open(RESULTS / f"{name}_summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, indent=2)
     flat = RESULTS / "e2e_summary.csv"
-    new = not flat.exists()
-    with open(flat, "a", newline="", encoding="utf-8") as fh:
-        keys = [k for k in summary if k != "by_category"]
-        w = csv.DictWriter(fh, fieldnames=keys)
-        if new:
-            w.writeheader()
-        w.writerow({k: summary[k] for k in keys})
+    rows = []
+    if flat.exists():
+        with open(flat, newline="", encoding="utf-8") as fh:
+            rows = [r for r in csv.DictReader(fh) if r["config"] != name]
+    keys = [k for k in summary if k != "by_category"]
+    rows.append({k: summary[k] for k in keys})
+    keys = list(dict.fromkeys(k for r in rows for k in r))  # runs may have different optional columns
+    with open(flat, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=keys, restval="")
+        w.writeheader()
+        w.writerows(sorted(rows, key=lambda r: r["config"]))
+
+
+def run_e2e(args, data):
+    qs = data["questions"]
+    if args.ids:
+        qs = [q for q in qs if q["id"] in args.ids]
+    if args.limit:
+        qs = qs[:args.limit]
+    results = []
+    routed = []  # documents chosen by policy routing, per question
+
+    def work(q):
+        # context used for precision/recall: same query against retrieval
+        found = post(f"{RETRIEVAL}/search", {"question": q["question"], "top_k": args.top_k,
+                                             "collection": args.collection})
+        ctx = found["results"]
+        routed.append(found.get("routed_documents"))
+        body = ask(q, args)
+        body["_contexts"] = ctx
+        row = evaluate_one(q, body, data)
+        print(f"  {q['id']} {q['category'][:12]:12s} abst={row['abstained']!s:5s} "
+              f"err={row['error'] or '-'} lat={row['latency_s']}")
+        if args.pacing:
+            time.sleep(args.pacing)
+        return row
+
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        results = list(pool.map(work, qs))
+    wall = time.perf_counter() - t0
+
+    if args.ids:  # spot check of selected questions: keep the answers, no configuration-level scores
+        with open(RESULTS / f"{args.name}_answers.jsonl", "w", encoding="utf-8") as fh:
+            for r in results:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        return
+
+    summary = summarise(results, args.name, args.model or "default", args.top_k,
+                        args.collection or "insurance_documents", round(wall, 1),
+                        time.strftime("%Y-%m-%dT%H:%M:%S"))
+    summary["routing"] = "on" if any(routed) else "off"
+    print(json.dumps(summary, indent=2))
+    save_e2e(results, summary)
+
+
+def run_rescore(args, data):
+    """Re-score saved answers against the current references. No LLM calls.
+
+    Answers, abstentions, latency, tokens and cost are kept from the original run; only the metrics
+    that depend on references or context are recomputed. Retrieval is repeated (it is deterministic
+    for an unchanged index), and a changed retrieval result is reported.
+    """
+    qs = {q["id"]: q for q in data["questions"]}
+    names = args.names or sorted(p.name[:-len("_summary.json")] for p in RESULTS.glob("*_summary.json"))
+    for name in names:
+        old = json.load(open(RESULTS / f"{name}_summary.json", encoding="utf-8"))
+        with open(RESULTS / f"{name}_answers.jsonl", encoding="utf-8") as fh:
+            saved = [json.loads(line) for line in fh]
+        results, changed = [], []
+        for r in saved:
+            q = qs[r["id"]]
+            if q["question"] != r["question"]:
+                raise SystemExit(f"{r['id']}: the question text changed, run e2e again instead of rescoring")
+            ctx = post(f"{RETRIEVAL}/search", {"question": q["question"], "top_k": old["top_k"],
+                                               "collection": old["collection"],
+                                               "route_documents": old.get("routing") == "on"})["results"]
+            pages = [f"{c['document_name']}#p{c['page_number']}" for c in ctx]
+            if r["retrieved_sources"] and set(r["retrieved_sources"]) != set(pages):
+                changed.append(r["id"])
+            body = {"answer": r["answer"], "abstained": r["abstained"], "_contexts": ctx}
+            if r["error"]:
+                body["_error"] = r["error"]
+            new = evaluate_one(q, body, data)
+            for k in ("latency_s", "wall_s", "prompt_tokens", "completion_tokens", "cost_usd", "retrieved_sources"):
+                new[k] = r[k]
+            results.append(new)
+        summary = summarise(results, name, old["model"], old["top_k"], old["collection"],
+                            old["wall_clock_s"], old["run_at"])
+        summary["routing"] = old.get("routing", "off")  # runs saved before routing existed
+        print(f"\n{name}: retrieval differs from the original run for {changed or 'no question'}")
+        for k in ("faithfulness", "answer_relevancy", "context_precision", "context_recall", "answer_correctness"):
+            print(f"  {k:20s} {old[k]} -> {summary[k]}")
+        if not args.dry_run:
+            summary["rescored_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            save_e2e(results, summary)
 
 
 def main():
@@ -341,6 +422,7 @@ def main():
     r = sub.add_parser("retrieval")
     r.add_argument("--collections", nargs="+", default=["insurance_documents"])
     r.add_argument("--top-k", type=int, nargs="+", default=[3, 5, 10])
+    r.add_argument("--routing", choices=["on", "off"], default="on", help="policy routing in the retrieval service")
     r.add_argument("--name")
     e = sub.add_parser("e2e")
     e.add_argument("--name", required=True)
@@ -352,12 +434,18 @@ def main():
     e.add_argument("--max-attempts", type=int, default=6)
     e.add_argument("--backoff", type=float, default=30)
     e.add_argument("--limit", type=int)
+    e.add_argument("--ids", nargs="+", help="spot check: ask only these question ids, save answers without a summary")
+    s = sub.add_parser("rescore", help="re-score saved answers against the current references (no LLM calls)")
+    s.add_argument("--names", nargs="+", help="config names (default: all saved configs)")
+    s.add_argument("--dry-run", action="store_true", help="print old -> new scores without saving")
     args = ap.parse_args()
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     data = json.load(open(DATASET, encoding="utf-8"))
     if args.mode == "retrieval":
         run_retrieval(args, data)
+    elif args.mode == "rescore":
+        run_rescore(args, data)
     else:
         run_e2e(args, data)
 

@@ -7,9 +7,9 @@
   "errors": 0,
   "faithfulness": 0.935,
   "answer_relevancy": 0.7676,
-  "context_precision": 0.6188,
-  "context_recall": 0.9071,
-  "answer_correctness": 0.5616,
+  "context_precision": 0.6356,
+  "context_recall": 0.8891,
+  "answer_correctness": 0.5641,
   "false_abstention_rate": 0.025,
   "unanswerable_abstention_acc": 1.0,
   "irrelevant_abstention_acc": 1.0,
@@ -28,19 +28,21 @@
       "context_recall": 1.0
     },
     "complex_conditional": {
-      "answer_correctness": 0.4858,
+      "answer_correctness": 0.4873,
       "faithfulness": 0.9286,
       "context_recall": 1.0
     },
     "cross_document": {
-      "answer_correctness": 0.5409,
+      "answer_correctness": 0.5411,
       "faithfulness": 0.8949,
-      "context_recall": 0.7533
+      "context_recall": 0.6923
     },
     "exclusions": {
-      "answer_correctness": 0.479,
+      "answer_correctness": 0.496,
       "faithfulness": 0.9386,
-      "context_recall": 0.75
+      "context_recall": 0.7286
     }
-  }
+  },
+  "routing": "off",
+  "rescored_at": "2026-12-19T15:37:39"
 }
