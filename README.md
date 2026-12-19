@@ -9,6 +9,24 @@ centralized logging, load testing and automated evaluation.
 * **Requirement → evidence checklist:** [docs/SUBMISSION_CHECKLIST.md](docs/SUBMISSION_CHECKLIST.md)
 * Dataset: [data/README.md](data/README.md) · Evaluation set: [evaluation/eval_dataset.json](evaluation/eval_dataset.json)
 
+## Live dashboard
+
+| View | Link |
+|---|---|
+| **Live** (last 24 hours) | <https://snapshot-corners-complicated-click.trycloudflare.com/d/ragops-overview?from=now-24h&to=now> |
+| **During the load test** (19 December 2026, fullest graphs) | <https://snapshot-corners-complicated-click.trycloudflare.com/d/ragops-overview?from=1797661800000&to=1797670800000> |
+
+1. Open a link. No login is needed; visitors have read-only access.
+2. Scroll down for all panels: latency, errors, CPU and memory, tokens and cost, retrieval, Qdrant. The
+   logs are in the last two panels; the errors of 19 December include deliberate failure and rate-limit tests.
+3. Change the period with the clock button at the top right. Graphs are empty, and some tiles show no value,
+   for times when nobody was asking questions. Metrics are kept for 15 days.
+
+The dashboard runs on the author's own PC, so it is only online while that PC is on, and the address can
+change after a restart. **If the link does not open**, contact the author for a new one, or run the project
+yourself ([section 3](#3-setup-and-deployment)) and open <http://localhost:3000>. That copy shows only the
+data from your own machine.
+
 ---
 
 ## 1. Architecture
@@ -268,7 +286,7 @@ docker compose --profile public logs tunnel      # shows the URL; append /d/rago
 docker compose --profile public stop tunnel      # stop sharing
 ```
 
-* The URL **changes on every start** and works only while this machine and Docker are running.
+* The URL **changes on every start** (then update the link at the top of this README) and works only while this machine and Docker are running.
 * If `GRAFANA_ADMIN_PASSWORD` was never set, set a strong admin password before creating the Grafana
   volume: the login page is public too.
 * Visitors cannot edit anything in Grafana, but they can read all metrics **and container logs**

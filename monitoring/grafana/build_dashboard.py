@@ -65,9 +65,10 @@ panels.append({
     "gridPos": {"h": 7, "w": 24, "x": 0, "y": y},
     "targets": [{"refId": "A", "expr": f'up{{job=~"{SVC}|qdrant"}}', "format": "table", "instant": True, "datasource": PROM}],
     "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": True, "__name__": True}, "renameByName": {"Value": "up"}}}],
-    "fieldConfig": {"defaults": {"custom": {"cellOptions": {"type": "color-background"}},
-                                 "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 1}]}},
-                    "overrides": []},
+    # colour only the "up" column: text columns would always get the base (red) colour
+    "fieldConfig": {"defaults": {"thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": None}, {"color": "green", "value": 1}]}},
+                    "overrides": [{"matcher": {"id": "byName", "options": "up"},
+                                   "properties": [{"id": "custom.cellOptions", "value": {"type": "color-background"}}]}]},
     "options": {"showHeader": True},
 })
 y += 7
