@@ -13,7 +13,7 @@ files referenced next to them. Nothing is estimated unless explicitly labelled.
 | Load test (real Groq LLM) | 1 user: 0 failures, 1.05 s average. 3 users exceed the free tier's 8 K tokens/min → 3/18 clean `429`s. Bottleneck: provider rate limit. (§4.5) |
 | Load balancing | traffic split within ±4 % of even across replicas (§3) |
 | Reliability | **11 / 11** failure scenarios pass, including replica, Qdrant-node and LLM outages and alert firing (§5) |
-| RAG quality (50 questions) | best configuration gpt-oss-20b + top-k 10: faithfulness 0.935, answer correctness 0.562, context recall 0.907; unanswerable and irrelevant questions refused 100 % (§6) |
+| RAG quality (50 questions) | best fully evaluated configuration gpt-oss-20b + top-k 10: faithfulness 0.935, answer correctness 0.564, context recall 0.889; unanswerable and irrelevant questions refused 100 %. **Reading the answers by hand found wrong ones that the metrics hid** (10 of 40 with gpt-oss-120b + top-k 5). After adding policy routing, top-k 10 and stricter prompt rules, 4 of the 24 hardest questions are still wrong, down from 10 (§6.3–6.5) |
 | Bugs found by testing and fixed | keep-alive 502 race, failover not retrying POSTs, alert blind to fully stopped services, faithfulness metric too strict (§4.4, §6.1) |
 
 ---
@@ -55,6 +55,7 @@ The architecture diagram is in the [README](../README.md#1-architecture).
 | Model baked into the embedding image | New replicas start in seconds without downloading the model, and work offline. |
 | Qdrant 3-node cluster, 3 shards × RF 2 | Shards spread data and search work across nodes; every shard has 2 copies, so any single node can fail without data loss or downtime. |
 | Content-hash document IDs + deterministic point IDs | Re-uploading the same file is detected and skipped; re-indexing overwrites instead of duplicating. A new version of a file with the same name replaces the old version's chunks. |
+| Policy routing in retrieval | A question that names a policy ("motor", "abroad", "home insurance") is searched only in that policy's document; a question about several policies gives each one an equal share of the top-k slots. Rules are regular expressions in `services/retrieval/app.py`, replaceable with `DOCUMENT_ROUTES` and switched off with `ROUTE_DOCUMENTS=false` (§6.2). |
 | Two-level abstention | (1) If the best chunk's cosine similarity is below 0.30, the generation service abstains **without calling the LLM** (saves cost and quota); (2) otherwise the prompt instructs the LLM to answer only from context and to reply with a fixed abstention sentence when it cannot. |
 | Bounded retries, timeouts and backpressure | Every inter-service call has a timeout and at most 2 retries with exponential backoff. The gateway caps in-flight queries per replica (64) and returns `503` + `Retry-After` instead of queueing forever. Generation is **not** retried by the gateway on HTTP errors, to avoid multiplying LLM calls (retry amplification); it retries the LLM itself. |
 | Simulated LLM mode (`LLM_MODE=mock`) | The Groq free tier allows 10 requests/min and 100 requests/day per model, far below the load matrix (≈ 10 000 requests). The assignment allows a simulated LLM for infrastructure tests if reported separately (§4.5 shows the real-LLM run). |
@@ -228,8 +229,12 @@ stdout while Python logs to stderr (test bug, fixed).
   15 simple factual, 10 complex/conditional, 10 cross-document, 5 exclusion, 5 unanswerable
   (insurance questions the documents do not answer) and 5 irrelevant. Each answerable question has a
   reference answer and its (document, page) sources; all 10 sample queries from the assignment are
-  included. Reference answers were written from the extracted policy text and are marked
-  `verified: false` until checked by hand against the PDFs.
+  included. All 50 answers were compared claim by claim with the PDF pages by an AI assistant
+  (`ai_checked`; scanned pages were read as images): 39 were right and 11 were corrected (8 answers,
+  3 source lists only), and every saved result was re-scored (`run_eval.py rescore`). They stay
+  `verified: false` until the student has also checked them by hand.
+* **Duplicate pages:** pages 9–10 of the home wording are a second scan of pages 7–8. The dataset lists
+  them in `duplicate_pages`, so retrieving the copy counts as retrieving the original.
 * **Runner:** [`evaluation/run_eval.py`](../evaluation/run_eval.py), Ragas-equivalent metrics computed
   without an LLM judge (the Groq free tier cannot afford several judge calls per question), using the
   system's own embedding model:
@@ -258,21 +263,21 @@ The corpus was indexed into five collections (`scripts/ingest_all.py --chunk-tok
 
 | Chunk tokens | Overlap | Chunks | top-k | Context precision | Context recall | Context words sent to LLM |
 |---:|---:|---:|---:|---:|---:|---:|
-| 256 | 10 % (default) | 154 | 3 | 0.706 | 0.696 | 520 |
-| 256 | 10 % (default) | 154 | **5** | 0.700 | **0.813** | 855 |
-| 256 | 10 % (default) | 154 | 10 | 0.619 | 0.907 | 1 722 |
-| 256 | 0 % | 150 | 3 | 0.725 | 0.725 | 537 |
-| 256 | 0 % | 150 | 5 | 0.699 | 0.819 | 880 |
-| 256 | 0 % | 150 | 10 | 0.645 | 0.888 | 1 713 |
-| 256 | 20 % | 164 | 3 | 0.742 | 0.705 | 501 |
-| 256 | 20 % | 164 | 5 | 0.720 | 0.757 | 824 |
-| 256 | 20 % | 164 | 10 | 0.628 | 0.850 | 1 657 |
-| 512 | 10 % | 93 | 3 | 0.738 | 0.655 | 865 |
-| 512 | 10 % | 93 | 5 | 0.705 | 0.730 | 1 387 |
-| 512 | 10 % | 93 | 10 | 0.651 | 0.841 | 2 662 |
-| 1024 | 10 % | 61 | 3 | 0.575 | 0.563 | 1 301 |
-| 1024 | 10 % | 61 | 5 | 0.583 | 0.606 | 2 027 |
-| 1024 | 10 % | 61 | 10 | 0.565 | 0.765 | 4 021 |
+| 256 | 10 % (default) | 154 | 3 | 0.715 | 0.686 | 520 |
+| 256 | 10 % (default) | 154 | 5 | 0.711 | 0.801 | 855 |
+| 256 | 10 % (default) | 154 | 10 | 0.636 | 0.889 | 1 722 |
+| 256 | 0 % | 150 | 3 | 0.729 | 0.729 | 537 |
+| 256 | 0 % | 150 | 5 | 0.713 | 0.805 | 880 |
+| 256 | 0 % | 150 | 10 | 0.659 | 0.883 | 1 713 |
+| 256 | 20 % | 164 | 3 | 0.742 | 0.682 | 501 |
+| 256 | 20 % | 164 | 5 | 0.720 | 0.742 | 824 |
+| 256 | 20 % | 164 | 10 | 0.636 | 0.830 | 1 657 |
+| 512 | 10 % | 93 | 3 | 0.752 | 0.640 | 865 |
+| 512 | 10 % | 93 | 5 | 0.717 | 0.717 | 1 387 |
+| 512 | 10 % | 93 | 10 | 0.663 | 0.818 | 2 662 |
+| 1024 | 10 % | 61 | 3 | 0.596 | 0.558 | 1 301 |
+| 1024 | 10 % | 61 | 5 | 0.594 | 0.593 | 2 027 |
+| 1024 | 10 % | 61 | 10 | 0.569 | 0.752 | 4 021 |
 
 Findings:
 
@@ -284,24 +289,39 @@ Findings:
   chunks never cross a page boundary, 1024-token chunks are often a whole page (61 chunks, not ~40).
 * **Overlap** (0 / 10 / 20 %) changes recall by at most ±0.06 at k=5 with no consistent direction —
   within the noise of a 40-question set.
-* **Chosen default: 256 tokens, 10 % overlap, top-k 5** — best balance of recall (0.81), precision
-  (0.70) and prompt size (~855 words).
-* Retrieval latency is 30–100 ms for every configuration (P95 ≤ 150 ms), negligible next to the LLM.
+* **Chosen chunking: 256 tokens, 10 % overlap.** On retrieval metrics alone top-k 5 looked like the best
+  balance (recall 0.80, precision 0.71, ~855 words), but the end-to-end results (§6.3–6.5) showed that
+  it misses clauses, so the deployed default is now **top-k 10**.
+* Average retrieval latency is 40–80 ms for every configuration (P95 ≤ 171 ms), negligible next to the LLM.
+
+**Policy routing (added after the error analysis in §6.5).** The table above was measured without it.
+Same collection (256 / 10 %), same questions, routing off and on
+(`evaluation/results/routing_experiment.csv`):
+
+| top-k | Precision off → on | Recall off → on |
+|---:|---:|---:|
+| 3 | 0.715 → 0.821 | 0.686 → 0.770 |
+| 5 | 0.711 → 0.794 | 0.801 → 0.861 |
+| 10 | 0.636 → 0.729 | 0.889 → 0.905 |
+
+The routing rules were written while looking at these questions, so part of this gain may not carry over
+to new questions. They also chose sensible policies for 13 questions outside the dataset.
 
 ### 6.3 End-to-end evaluation: LLM × top-k
 
 All 50 questions were sent through the real system (`POST /ask` via the load balancer, real Groq LLM,
 1 replica, paced to stay under the free-tier token limit). The LLM is selected per request with the
 allow-listed `model` field. Sources: `evaluation/results/e2e_summary.csv` and
-`evaluation/results/<config>_answers.jsonl` (every question, answer and score).
+`evaluation/results/<config>_answers.jsonl` (every question, answer and score). These three runs were made
+**before** policy routing and the stricter prompt rules; the current configuration is covered in §6.5.
 
 | Metric | A: gpt-oss-120b, top-k 5 | B: gpt-oss-20b, top-k 5 | C: gpt-oss-20b, top-k 10 |
 |---|---:|---:|---:|
 | Faithfulness | 0.868 | 0.850 | **0.935** |
 | Answer relevancy | 0.769 | 0.769 | 0.768 |
-| Context precision | 0.700 | 0.700 | 0.619 |
-| Context recall | 0.813 | 0.813 | **0.907** |
-| **Answer correctness** | 0.487 | 0.469 | **0.562** |
+| Context precision | 0.711 | 0.711 | 0.636 |
+| Context recall | 0.801 | 0.801 | **0.889** |
+| **Answer correctness** | 0.488 | 0.469 | **0.564** |
 | False abstention (answerable questions) | 12.5 % (5/40) | 15.0 % (6/40) | **2.5 % (1/40)** |
 | Abstention accuracy — unanswerable | 100 % (5/5) | 100 % (5/5) | 100 % (5/5) |
 | Abstention accuracy — irrelevant | 100 % (5/5) | 100 % (5/5) | 100 % (5/5) |
@@ -315,16 +335,16 @@ Answer correctness by category:
 | Category | A | B | C |
 |---|---:|---:|---:|
 | Simple factual (15) | 0.544 | 0.552 | 0.653 |
-| Complex / conditional (10) | 0.428 | 0.388 | 0.486 |
-| Cross-document (10) | 0.484 | 0.446 | 0.541 |
-| Exclusions (5) | 0.442 | 0.427 | 0.479 |
+| Complex / conditional (10) | 0.430 | 0.389 | 0.487 |
+| Cross-document (10) | 0.486 | 0.444 | 0.541 |
+| Exclusions (5) | 0.440 | 0.425 | 0.496 |
 
 Findings:
 
 * **Retrieving more context helps the answer more than a bigger model does.** Going from top-k 5 to 10
-  with the same small model (B → C) raises answer correctness by +0.093, faithfulness by +0.085 and cuts
+  with the same small model (B → C) raises answer correctness by +0.096, faithfulness by +0.085 and cuts
   false abstentions from 6 to 1, while unanswerable and irrelevant questions are still always refused.
-  Switching the 20 B model for the 120 B model at top-k 5 (B → A) gains only +0.018 correctness at
+  Switching the 20 B model for the 120 B model at top-k 5 (B → A) gains only +0.019 correctness at
   twice the price per token.
 * This reverses the conclusion one would draw from retrieval metrics alone (§6.2 favoured top-k 5 for
   its higher precision): the LLM copes well with extra, partly irrelevant chunks, and the extra recall
@@ -332,17 +352,15 @@ Findings:
 * **Cost of top-k 10:** ~1.8× prompt tokens (2 565 vs 1 422 per LLM call; 45 of the 50 questions
   reach the LLM, the 5 irrelevant ones are refused before it). Latency did not increase
   (Groq generation time dominates and the answer length is similar), but under the 8 K tokens/min free
-  tier only ~2–3 queries/min fit instead of ~4. The deployed default remains **top-k 5** because of the
-  free-tier token budget and because all load tests use it; **with a paid tier, top-k 10 with
-  gpt-oss-20b is the recommended configuration** (best quality, 16 % cheaper than 120b at top-k 5).
-* **Cross-document questions** have the lowest context recall (0.55 at k=5, 0.75 at k=10): with a
-  single top-k list, one document often crowds out the other. A per-document retrieval quota or query
-  decomposition would help.
-* Not tested (quota): gpt-oss-120b at top-k 10, so model size and top-k are not fully crossed.
+  tier only ~2–3 queries/min fit instead of ~4. Quality matters more here, so **top-k 10 is the deployed
+  default** (`DEFAULT_TOP_K`). The load tests in §4 sent `top_k=5` explicitly.
+* **Cross-document questions** have low context recall (0.51 at k=5, 0.69 at k=10): with a single top-k
+  list, one document often crowds out the other. Policy routing (§6.2) addresses this.
+* Not run on all 50 questions (quota): gpt-oss-120b at top-k 10, so model size and top-k are not fully crossed.
 
 ### 6.4 Abstention analysis
 
-* **Never answered what it should not.** 0 of 10 unanswerable/irrelevant questions received an answer
+* **No unanswerable or irrelevant question was answered.** 0 of 10 unanswerable/irrelevant questions received an answer
   in any configuration. Irrelevant questions (e.g. "price of Bitcoin", "World Cup") have a best-chunk
   similarity of 0.07–0.14, far below the 0.30 threshold, so they are refused **without an LLM call**
   (0 tokens). Unanswerable insurance questions (e.g. "Can I insure my spacecraft?", top similarity
@@ -354,8 +372,51 @@ Findings:
   context" rule. With top-k 10 the model sees more of the surrounding text and answers all but C04
   (claim documents: the motor wording describes the claim procedure but never lists required
   documents explicitly, so refusing is defensible).
-* This is the safe failure direction for an insurance assistant: the system prefers "I don't have
-  enough information" over an unsupported answer.
+* Refusing is the safer failure for an insurance assistant, but it is **not the only one**: some answered
+  questions were answered wrongly (§6.5).
+
+### 6.5 Error analysis: wrong answers the metrics did not show
+
+The live system told a user that motor insurance does **not** cover flood damage. Section I(f) of the motor
+policy covers it. That answer had scored 0.45 for correctness, like many right ones, because the metrics
+compare wording and cannot see a contradiction. All saved answers were therefore graded against the
+corrected references. "Wrong" means that the answer contradicts the policy, or presents an incomplete
+answer as complete. The grading was done by an AI assistant and is a judgement; every verdict and reason
+is in `evaluation/results/manual_grading.csv`.
+
+| 40 answerable questions | A: 120b, k5 | B: 20b, k5 | C: 20b, k10 |
+|---|---:|---:|---:|
+| Acceptable | 25 | 24 | 33 |
+| **Wrong** | **10** | **10** | **6** |
+| Refused although answerable | 5 | 6 | 1 |
+
+Causes and fixes:
+
+| Cause | Example | Fix |
+|---|---|---|
+| A chunk starts in the middle of a list, and the LLM treats "not in this excerpt" as "not covered" | flood (S15): the chunk with "(f) flood" ranked 7th, outside top-k 5 | prompt rule 6: never conclude from absence; default top-k 10 |
+| Clauses of another policy fill the top-k or are attributed to the wrong policy | international trip limit answered from the domestic policy (S04) | policy routing; prompt rule 7: use a clause only for its own policy |
+
+**Re-test of the fixed system (D: gpt-oss-120b, top-k 10, routing, new prompt).** The daily Groq quota allowed
+30 questions, not 50: all questions that A got wrong or refused, plus others chosen to look for
+regressions. On the 24 answerable ones:
+
+| Same 24 questions | A | B | C | **D (deployed)** |
+|---|---:|---:|---:|---:|
+| Acceptable | 9 | 8 | 17 | **19** |
+| Wrong | 10 | 10 | 6 | **4** |
+| Refused although answerable | 5 | 6 | 1 | 1 |
+| Answer correctness (metric) | 0.389 | 0.347 | 0.510 | **0.547** |
+
+All 5 unanswerable questions and the 1 irrelevant question tested were still refused. Flood is now answered
+correctly. These are deliberately the hard questions, and the fixes were designed with them in view, so the
+numbers show improvement on known failures, **not** the error rate of the whole system. A full 50-question
+run of D is still to be done:
+`python evaluation\run_eval.py e2e --name D_gptoss120b_k10 --model openai/gpt-oss-120b --top-k 10 --pacing 24`.
+
+Still wrong in D: C07 (omits illness and death as trip-cancellation reasons), C09 (omits the Rs 500 limit on
+self-authorised repairs), X04 (names two of the four policies that exclude terrorism) and E04 (omits war and
+intoxication). C04 is still refused. **Answers must be checked against the policy before anyone relies on them.**
 
 ## 7. Known limitations
 
@@ -368,9 +429,15 @@ Findings:
   usable text layer.
 * **Section labels** carry over from the last detected heading, so a chunk at the top of a page can be
   labelled with the previous page's section.
-* **Evaluation metrics** are lexical/embedding-based (no LLM judge) and the reference answers still need
-  manual verification.
-* **Qdrant storage size** is not exported by Qdrant's Prometheus endpoint; the dashboard shows points,
-  memory and replica health instead.
+* **Wrong answers are still possible** (§6.5), mostly incomplete lists. The deployed configuration has been
+  tested on 30 of the 50 questions.
+* **Evaluation metrics** are lexical/embedding-based (no LLM judge) and cannot detect a contradiction. The
+  reference answers were checked against the PDFs by an AI assistant; the student's own check is pending.
+* **Policy routing** uses keyword rules for these four documents. A new document is still searched by
+  questions that name no policy, but needs its own rule to be found by questions that do.
+* **Load and reliability results** (§4, §5) were measured before routing was added. Searching with one Qdrant
+  node stopped was repeated afterwards (30/30 searches returned 5 results); the other tests were not.
+* **Qdrant storage size** is not in Qdrant's own Prometheus endpoint, so a small exporter
+  (`monitoring/qdrant-storage/exporter.py`) measures the three data volumes for the dashboard.
 * **Live URL.** Grafana is published through an optional Cloudflare quick tunnel (README section 6). The URL is temporary: it changes on every start and works only while the host is running. A permanent URL needs a VM or a named tunnel.
 * Monitoring images use the `latest` tag that was pulled during development; pin versions for production.

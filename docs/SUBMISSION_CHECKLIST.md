@@ -75,7 +75,7 @@ Status legend: ✅ completed and verified · 🟡 partially completed · ❌ not
 | CPU and memory | `process_cpu_seconds_total`, `process_resident_memory_bytes` per replica; Qdrant `cpu_cores_used`, `memory_resident_bytes` | ✅ |
 | Token consumption | `ragops_llm_tokens_total` | ✅ |
 | Ingestion throughput | `ragops_ingestion_chunks_indexed_total`, documents by status | ✅ |
-| Qdrant statistics | `collection_points`, REST latency, replica health | 🟡 storage size not exported by Qdrant metrics (memory shown instead) |
+| Qdrant statistics | `collection_points`, REST latency, replica health; storage used: `ragops_qdrant_storage_bytes` (own exporter) | ✅ |
 | LLM API cost | `ragops_llm_cost_usd_total` | ✅ |
 | Structured logs with request IDs, timings, errors, doc IDs, LLM failures | JSON logs → Alloy → Loki; `scripts/trace_request.py` | ✅ |
 | ≥ 3 alerts (latency, error rate, unavailability) | 6 rules in `monitoring/prometheus/alerts.yml`; `NoHealthyReplicas` + `ServiceDown` observed firing (reliability scenario 11) | ✅ |
@@ -87,8 +87,9 @@ See [REPORT.md](REPORT.md) for measured numbers.
 | Requirement | Evidence | Status |
 |---|---|---|
 | Automated evaluation pipeline | `evaluation/run_eval.py` | ✅ |
-| ≥ 50 questions in required categories with references and sources | `evaluation/eval_dataset.json` (15/10/10/5/5/5) | 🟡 references drafted from extracted text; **student must manually verify** (`verified: false`) |
+| ≥ 50 questions in required categories with references and sources | `evaluation/eval_dataset.json` (15/10/10/5/5/5) | 🟡 all 50 checked against the PDF pages by an AI assistant, 11 corrected; **the student must still verify them by hand** and set `verified: true` |
 | Separate abstention evaluation | `unanswerable_abstention_acc`, `irrelevant_abstention_acc` | ✅ |
+| Deployed configuration evaluated | 30 of 50 questions re-tested after the fixes (report §6.5) | 🟡 full run needs a fresh daily Groq quota |
 | ≥ 3 parameters investigated | chunk size (256/512/1024), overlap (0/10/20 %), top-k (3/5/10), LLM (gpt-oss-120b vs 20b); answer correctness reported — `evaluation/results/`, report §6 | ✅ |
 | Load test 1/2/4 replicas × 1/10/25/50/100 users | `load-testing/results/matrix/mock_final_summary.csv` + `mock_final_comparison.png`: 10 100 requests, 0 failures; throughput, avg/median/P95/P99, CPU, memory, bottleneck analysis (report §4) | ✅ (simulated LLM, as allowed) |
 | Real end-to-end results reported separately; LLM rate limits documented | `load-testing/results/matrix/real_summary.csv`, report §4.5 (Groq: 10 req/min, 100 req/day, 8 K tokens/min) | ✅ |
@@ -99,7 +100,7 @@ See [REPORT.md](REPORT.md) for measured numbers.
 | Item | Status |
 |---|---|
 | GitHub repository with source, diagram, Dockerfiles, Compose | ✅ <https://github.com/abdurrahmantaherr/mlops-RAG> (branch `main`) |
-| README: install, deploy, API, dataset, evaluation questions | ✅ |
+| README: install, deploy, API, dataset, evaluation questions with reference answers | ✅ |
 | Grafana / logging **Live URL** | 🟡 `docker compose --profile public up -d tunnel` gives a public read-only Grafana link (README section 6), tested from the public URL. **The URL changes on every start**: start it before submission / demo day and submit the URL it prints |
 | Load-testing scripts and results; evaluation scripts and results | ✅ |
 | Technical report | ✅ `docs/REPORT.md` |
