@@ -1351,7 +1351,7 @@
       "description": "",
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 6,
         "x": 0,
         "y": 64
       },
@@ -1406,8 +1406,8 @@
       "description": "",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
+        "w": 6,
+        "x": 6,
         "y": 64
       },
       "fieldConfig": {
@@ -1452,8 +1452,72 @@
     },
     {
       "type": "timeseries",
-      "title": "Qdrant replica health",
+      "title": "Qdrant storage used (disk)",
       "id": 28,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Disk space used by each node's volume, measured by qdrant-storage-exporter",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ragops_qdrant_storage_bytes",
+          "legendFormat": "{{node}} total",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(ragops_qdrant_collection_storage_bytes{collection=\"insurance_documents\"})",
+          "legendFormat": "insurance_documents (all replicas)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Qdrant replica health",
+      "id": 29,
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1461,8 +1525,8 @@
       "description": "",
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 6,
+        "x": 18,
         "y": 64
       },
       "fieldConfig": {
@@ -1517,7 +1581,7 @@
     {
       "type": "row",
       "title": "Logs (Loki)",
-      "id": 29,
+      "id": 30,
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -1530,7 +1594,7 @@
     {
       "type": "logs",
       "title": "Errors & warnings (all services)",
-      "id": 30,
+      "id": 31,
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -1561,7 +1625,7 @@
     {
       "type": "logs",
       "title": "Processed queries (gateway)",
-      "id": 31,
+      "id": 32,
       "datasource": {
         "type": "loki",
         "uid": "loki"

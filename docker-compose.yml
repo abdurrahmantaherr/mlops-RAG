@@ -95,6 +95,7 @@ services:
       EMBEDDING_URL: http://loadbalancer:8002
       EMBEDDING_TIMEOUT_SECONDS: "10"
       MAX_RETRIES: "2"
+      ROUTE_DOCUMENTS: ${ROUTE_DOCUMENTS:-true}   # search only the policies a question names
 
   embedding:
     <<: *app-defaults
@@ -162,6 +163,17 @@ services:
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+  # Qdrant does not export its disk usage; this measures the three volumes (mounted read-only)
+  qdrant-storage-exporter:
+    <<: *app-defaults
+    image: python:3.12-slim
+    command: ["python", "-u", "/exporter.py"]
+    volumes:
+      - ./monitoring/qdrant-storage/exporter.py:/exporter.py:ro
+      - qdrant_node1:/data/qdrant-1:ro
+      - qdrant_node2:/data/qdrant-2:ro
+      - qdrant_node3:/data/qdrant-3:ro
 
   loki:
     <<: *app-defaults

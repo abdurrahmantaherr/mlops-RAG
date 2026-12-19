@@ -125,12 +125,16 @@ y += 8
 
 row("Qdrant", y); y += 1
 ts("Points per node / collection",
-   [('collection_points', "{{instance}} {{id}}")], 0, y, w=8, unit="short")
+   [('collection_points', "{{instance}} {{id}}")], 0, y, w=6, unit="short")
 ts("Qdrant REST latency (avg)",
    [('sum by (instance) (rate(rest_responses_duration_seconds_sum[1m])) / clamp_min(sum by (instance) (rate(rest_responses_duration_seconds_count[1m])), 1e-9)', "{{instance}}")],
-   8, y, w=8, unit="s")
+   6, y, w=6, unit="s")
+ts("Qdrant storage used (disk)",
+   [('ragops_qdrant_storage_bytes', "{{node}} total"),
+    ('sum(ragops_qdrant_collection_storage_bytes{collection="insurance_documents"})', "insurance_documents (all replicas)")],
+   12, y, w=6, unit="bytes", desc="Disk space used by each node's volume, measured by qdrant-storage-exporter")
 ts("Qdrant replica health",
-   [('sum(collection_active_replicas_min)', "min active replicas"), ('sum(collection_dead_replicas)', "dead replicas")], 16, y, w=8, unit="short")
+   [('sum(collection_active_replicas_min)', "min active replicas"), ('sum(collection_dead_replicas)', "dead replicas")], 18, y, w=6, unit="short")
 y += 8
 
 row("Logs (Loki)", y); y += 1

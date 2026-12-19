@@ -50,3 +50,9 @@ scrape_configs:
   - job_name: qdrant
     static_configs:
       - targets: ["qdrant-1:6333", "qdrant-2:6333", "qdrant-3:6333"]
+
+  # disk usage of the Qdrant volumes (Qdrant itself does not export it)
+  - job_name: qdrant-storage
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["qdrant-storage-exporter:9105"]

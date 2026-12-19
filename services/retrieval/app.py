@@ -10,6 +10,7 @@ around them).
 """
 
 import os
+import re
 import time
 import json
 import logging
@@ -21,7 +22,7 @@ from datetime import datetime, timezone
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from qdrant_client import QdrantClient
+from qdrant_client import QdrantClient, models
 
 from prometheus_client import (
     Counter,
@@ -145,6 +146,25 @@ EMBEDDING_URL = os.getenv("EMBEDDING_URL", "http://localhost:8002")
 EMBEDDING_TIMEOUT = float(os.getenv("EMBEDDING_TIMEOUT_SECONDS", "10"))
 MAX_RETRIES = int(os.getenv("MAX_RETRIES", "2"))  # retries AFTER the first attempt
 
+# Policy routing: a question that names a policy ("home insurance", "abroad", ...) is searched only in
+# that policy's document. Without it, similar clauses of other policies crowd out the right ones and
+# the LLM may attribute them to the wrong policy. Question pattern -> document names (JSON, optional).
+ROUTE_DOCUMENTS = os.getenv("ROUTE_DOCUMENTS", "true").lower() == "true"
+MOTOR = "Motor-Insurance-Policy-Wording.pdf"
+HOME = "Home-Insurance-Policy-Wording.pdf"
+DOMESTIC = "Domestic-Air-Travel-Policy-Wording.pdf"
+INTERNATIONAL = "Policy-Wording-ScheduleEx.-Countries.pdf"
+DOCUMENT_ROUTES = json.loads(os.getenv("DOCUMENT_ROUTES", "null")) or {
+    r"\b(motor|cars?|vehicles?)\b": [MOTOR],
+    # "home" only as a product name, not "return home" / "home country"
+    r"(?<!return )(?<!back )\bhome\b(?! country)(?=[^.?!]{0,60}\b(insurance|polic(y|ies)|cover(age)?)\b)": [HOME],
+    r"\bdomestic\b(?! servant)": [DOMESTIC],
+    r"\b(international|abroad|overseas)\b": [INTERNATIONAL],
+    r"\b(which|all|each)( of the)?( \w+)? policies\b": [MOTOR, HOME, DOMESTIC, INTERNATIONAL],
+}
+# "travel insurance" without domestic / international means both travel policies
+TRAVEL = re.compile(r"\btravel", re.I)
+
 qdrant = QdrantClient(url=QDRANT_URL, timeout=10)
 http_client = httpx.Client(timeout=EMBEDDING_TIMEOUT)
 
@@ -153,6 +173,34 @@ class SearchRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=5, ge=1, le=20)
     collection: str | None = None
+    route_documents: bool | None = Field(default=None, description="Override policy routing (experiments)")
+
+
+def route_question(question: str) -> list[str]:
+    """Documents of the policies the question names; empty list = search everything."""
+    docs = []
+    for pattern, names in DOCUMENT_ROUTES.items():
+        if re.search(pattern, question, re.I):
+            docs += [n for n in names if n not in docs]
+    if TRAVEL.search(question) and not {DOMESTIC, INTERNATIONAL} & set(docs):
+        docs += [DOMESTIC, INTERNATIONAL]
+    return docs
+
+
+def search_documents(collection: str, vector: list[float], top_k: int, docs: list[str]):
+    """Top-k search; with several documents each one gets an equal share of the k slots."""
+    if not docs:
+        return qdrant.query_points(collection_name=collection, query=vector, limit=top_k, with_payload=True).points
+    responses = qdrant.query_batch_points(collection_name=collection, requests=[
+        models.QueryRequest(query=vector, limit=top_k, with_payload=True, filter=models.Filter(must=[
+            models.FieldCondition(key="document_name", match=models.MatchValue(value=d))]))
+        for d in docs])
+    per_doc = [r.points for r in responses]
+    share = max(1, top_k // len(docs))
+    chosen = [p for points in per_doc for p in points[:share]]
+    rest = sorted((p for points in per_doc for p in points[share:]), key=lambda p: p.score, reverse=True)
+    chosen += rest[:max(0, top_k - len(chosen))]
+    return sorted(chosen, key=lambda p: p.score, reverse=True)[:top_k]
 
 
 def get_query_vector(question: str, request_id: str) -> list[float]:
@@ -188,16 +236,14 @@ def search(request: SearchRequest, http_request: Request):
     request_id = http_request.state.request_id
     collection = request.collection or COLLECTION_NAME
 
+    routing = ROUTE_DOCUMENTS if request.route_documents is None else request.route_documents
+    docs = route_question(request.question) if routing else []
+
     query_vector = get_query_vector(request.question, request_id)
 
     try:
         start = time.perf_counter()
-        results = qdrant.query_points(
-            collection_name=collection,
-            query=query_vector,
-            limit=request.top_k,
-            with_payload=True,
-        ).points
+        results = search_documents(collection, query_vector, request.top_k, docs)
         QDRANT_SEARCH_DURATION.observe(time.perf_counter() - start)
     except Exception as exc:
         RETRIEVAL_ERRORS.labels("qdrant").inc()
@@ -226,6 +272,7 @@ def search(request: SearchRequest, http_request: Request):
         request_id=request_id,
         top_k=request.top_k,
         results=len(chunks),
+        routed_documents=docs,
         top_score=round(chunks[0]["score"], 4) if chunks else None,
         retrieved=[f"{c['document_name']}#p{c['page_number']}c{c['chunk_number']}" for c in chunks],
     )
@@ -233,5 +280,6 @@ def search(request: SearchRequest, http_request: Request):
     return {
         "question": request.question,
         "total_results": len(chunks),
+        "routed_documents": docs,
         "results": chunks,
     }

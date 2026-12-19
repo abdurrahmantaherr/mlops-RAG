@@ -1,0 +1,41 @@
+id,A,B,C,D,note
+S01,ok,ok,ok,not run,
+S02,ok,ok,ok,not run,
+S03,ok,ok,ok,not run,
+S04,wrong,wrong,ok,ok,A/B give 7 days (domestic policy) instead of 62 or 92 days
+S05,ok,ok,ok,not run,
+S06,ok,ok,ok,not run,
+S07,ok,ok,ok,not run,
+S08,ok,ok,ok,not run,
+S09,abstained,abstained,ok,ok,
+S10,ok,ok,ok,not run,
+S11,abstained,abstained,ok,ok,
+S12,ok,ok,ok,not run,
+S13,ok,ok,ok,not run,
+S14,ok,ok,ok,not run,
+S15,wrong,wrong,ok,ok,A/B say flood is not covered; motor Section I(f) covers it
+C01,wrong,wrong,wrong,ok,A/B/C present the Rs 500 self-authorised repair limit as the cover and omit the listed perils
+C02,ok,ok,ok,ok,
+C03,ok,ok,ok,ok,
+C04,abstained,abstained,abstained,abstained,
+C05,abstained,abstained,ok,ok,
+C06,ok,ok,ok,not run,
+C07,wrong,wrong,wrong,wrong,"all runs omit death, injury or illness (and other personal reasons) from the cancellation reasons"
+C08,wrong,wrong,ok,ok,A/B: payment capped at the estimate; the policy reduces it proportionally
+C09,wrong,wrong,wrong,wrong,A says approval is always needed; B/C/D omit the Rs 500 limit
+C10,ok,wrong,ok,ok,B says no; the policy pays after 7 days in hospital
+X01,wrong,wrong,ok,ok,A/B place domestic cover inside the city of residence
+X02,ok,ok,ok,ok,
+X03,ok,ok,ok,not run,
+X04,wrong,wrong,wrong,wrong,all runs miss at least one of the four policies
+X05,ok,ok,ok,not run,
+X06,ok,ok,ok,ok,
+X07,ok,ok,ok,ok,
+X08,ok,ok,ok,ok,
+X09,wrong,abstained,ok,ok,A says the domestic policy has no cancellation clause
+X10,ok,ok,ok,ok,
+E01,abstained,abstained,wrong,ok,C lists travel-policy exclusions as home exclusions
+E02,ok,ok,ok,ok,
+E03,ok,ok,ok,not run,
+E04,wrong,wrong,wrong,wrong,"A/B list policy conditions as exceptions, C adds travel exclusions, D omits war and intoxication"
+E05,ok,ok,ok,not run,

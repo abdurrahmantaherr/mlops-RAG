@@ -158,9 +158,12 @@ def metrics():
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
+DEFAULT_TOP_K = int(os.getenv("DEFAULT_TOP_K", "10"))  # chosen by the evaluation (report section 6)
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
-    top_k: int = Field(default=5, ge=1, le=20)
+    top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=20)
     collection: str | None = Field(default=None, description="Optional Qdrant collection (experiments)")
     model: str | None = Field(default=None, description="Optional LLM override (allow-listed by the generation service)")
 

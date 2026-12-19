@@ -210,7 +210,12 @@ Rules:
 3. Cite supporting sources inline using [Source 1], [Source 2], etc.
 4. Do not cite sources that were not provided.
 5. Distinguish between coverage, exclusions and conditions.
-6. Be clear and concise."""
+6. The context is made of excerpts that can start or end in the middle of a list or clause. Never
+   conclude that something is not covered, not excluded or not mentioned only because an excerpt does
+   not show it. Say "not covered" only if the context states it; otherwise apply rule 2.
+7. Each source names its document. Use a clause only for the policy it comes from, and never present
+   a clause of one policy as part of another.
+8. Be clear and concise."""
 
 
 def is_abstention(answer: str) -> bool:
