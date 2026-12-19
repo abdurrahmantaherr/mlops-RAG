@@ -2,6 +2,8 @@ groups:
   - name: ragops-alerts
     rules:
       # 1. Service unavailability
+      # Fires for a replica that is still registered but cannot be scraped (hung / crashing),
+      # and for a stopped Qdrant node (static target names).
       - alert: ServiceDown
         expr: up{job=~"gateway|ingestion|embedding|retrieval|generation|qdrant"} == 0
         for: 30s
@@ -11,8 +13,17 @@ groups:
           summary: "{{ $labels.job }} instance {{ $labels.instance }} is down"
           description: "Prometheus could not scrape {{ $labels.instance }} for 30 seconds."
 
+      # Replicas are discovered through Docker DNS, and a stopped container disappears from DNS,
+      # so a fully stopped service has NO "up" series at all. absent() covers that case;
+      # "== 0" covers replicas that are running but not answering.
       - alert: NoHealthyReplicas
-        expr: sum by (job) (up{job=~"gateway|embedding|retrieval|generation"}) == 0
+        expr: |
+          sum by (job) (up{job=~"gateway|ingestion|embedding|retrieval|generation"}) == 0
+          or absent(up{job="gateway"})
+          or absent(up{job="ingestion"})
+          or absent(up{job="embedding"})
+          or absent(up{job="retrieval"})
+          or absent(up{job="generation"})
         for: 30s
         labels:
           severity: critical

@@ -14,4 +14,4 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
 
 # One process per container: scale with replicas (docker compose --scale),
 # which also keeps Prometheus metrics correct (one registry per container).
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8003", "--no-access-log"]
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8003", "--no-access-log", "--timeout-keep-alive", "65"]

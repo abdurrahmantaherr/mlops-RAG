@@ -1,4 +1,4 @@
-﻿"""
+"""
 RAGOps Ingestion Service (offline pipeline)
 -------------------------------------------
 POST /ingest : PDF -> text extraction (pypdf, OCR fallback) -> cleaning -> chunking

@@ -21,7 +21,7 @@ The full replica x users matrix is automated by load-testing\\run_matrix.py.
 import os
 import random
 
-from locust import HttpUser, task, between, events
+from locust import HttpUser, task, between, constant_pacing, events
 
 # Sample evaluation queries from the assignment (section 4.1) + a few extra
 # realistic insurance questions.
@@ -44,6 +44,9 @@ QUESTIONS = [
 ]
 
 TOP_K = int(os.getenv("LOCUST_TOP_K", "5"))
+# Optional: one request every N seconds per user (used for the real-LLM run so
+# we stay near Groq's free-tier limits). Default: 1-3 s think time.
+PACING = os.getenv("LOCUST_PACING", "")
 REQUEST_TIMEOUT = float(os.getenv("LOCUST_TIMEOUT", "120"))
 
 # Count which replica served each request (from the load balancer header)
@@ -52,7 +55,7 @@ served_by = {}
 
 class RAGUser(HttpUser):
     # Think time between questions, like a real user reading the answer
-    wait_time = between(1, 3)
+    wait_time = constant_pacing(float(PACING)) if PACING else between(1, 3)
 
     @task
     def ask_question(self):

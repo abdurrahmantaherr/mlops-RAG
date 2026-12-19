@@ -162,6 +162,7 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     top_k: int = Field(default=5, ge=1, le=20)
     collection: str | None = Field(default=None, description="Optional Qdrant collection (experiments)")
+    model: str | None = Field(default=None, description="Optional LLM override (allow-listed by the generation service)")
 
 
 @app.get("/")
@@ -240,7 +241,7 @@ async def ask_question(request: AskRequest, http_request: Request):
         # connection-level failures are retried.
         generation = await call_downstream(
             "generation", f"{GENERATION_URL}/generate",
-            {"question": request.question, "contexts": contexts},
+            {"question": request.question, "contexts": contexts, "model": request.model},
             headers, GENERATION_TIMEOUT, MAX_RETRIES, retry_on_status=False,
         )
 

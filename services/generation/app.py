@@ -151,9 +151,20 @@ LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT_SECONDS", "30"))
 LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "2"))  # retries after first attempt
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "1024"))
 MIN_RELEVANCE_SCORE = float(os.getenv("MIN_RELEVANCE_SCORE", "0.30"))
-# Prices in USD per 1M tokens (Groq docs, checked 2026-12-19 for openai/gpt-oss-120b)
-PRICE_INPUT = float(os.getenv("LLM_PRICE_INPUT_PER_M", "0.33"))
-PRICE_OUTPUT = float(os.getenv("LLM_PRICE_OUTPUT_PER_M", "0.71"))
+# Prices in USD per 1M tokens (input, output) from the Groq models page, checked 2026-12-19.
+# The default model's price can be overridden with LLM_PRICE_INPUT_PER_M / LLM_PRICE_OUTPUT_PER_M.
+PRICES = {
+    "openai/gpt-oss-120b": (0.33, 0.71),
+    "openai/gpt-oss-20b": (0.17, 0.36),
+    "qwen/qwen3.8-27b": (0.80, 4.00),
+}
+PRICES[GROQ_MODEL] = (
+    float(os.getenv("LLM_PRICE_INPUT_PER_M", PRICES.get(GROQ_MODEL, (0.0, 0.0))[0])),
+    float(os.getenv("LLM_PRICE_OUTPUT_PER_M", PRICES.get(GROQ_MODEL, (0.0, 0.0))[1])),
+)
+# Models a request may select (used by the evaluation experiments)
+ALLOWED_MODELS = {m.strip() for m in os.getenv(
+    "ALLOWED_MODELS", ",".join([GROQ_MODEL, *PRICES])).split(",") if m.strip()}
 MOCK_LATENCY = float(os.getenv("MOCK_LLM_LATENCY_SECONDS", "1.0"))
 
 ABSTAIN_ANSWER = (
@@ -185,6 +196,7 @@ class RetrievedChunk(BaseModel):
 class GenerationRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     contexts: list[RetrievedChunk]
+    model: str | None = Field(default=None, description="Optional model override (must be in ALLOWED_MODELS)")
 
 
 SYSTEM_PROMPT = """You are an insurance policy question-answering assistant.
@@ -205,7 +217,7 @@ def is_abstention(answer: str) -> bool:
     return bool(re.search(r"(don't|do not) have enough information", answer, re.I))
 
 
-async def call_llm(messages, request_id):
+async def call_llm(messages, request_id, model):
     """Returns (answer, prompt_tokens, completion_tokens, seconds)."""
     if LLM_MODE == "mock":
         delay = MOCK_LATENCY * random.uniform(0.8, 1.2)
@@ -221,13 +233,18 @@ async def call_llm(messages, request_id):
     for attempt in range(LLM_MAX_RETRIES + 1):
         start = time.perf_counter()
         try:
+            extra = {}
+            if model.startswith("openai/gpt-oss"):
+                # reasoning models: keep reasoning short and out of the answer
+                extra = {"reasoning_effort": "low", "include_reasoning": False}
+            elif model.startswith("qwen/"):
+                extra = {"reasoning_format": "hidden"}
             completion = await client.chat.completions.create(
-                model=GROQ_MODEL,
+                model=model,
                 messages=messages,
                 temperature=0.1,
                 max_completion_tokens=LLM_MAX_TOKENS,
-                reasoning_effort="low",
-                include_reasoning=False,
+                **extra,
             )
             seconds = time.perf_counter() - start
             usage = completion.usage
@@ -249,12 +266,12 @@ async def call_llm(messages, request_id):
         except groq.APIStatusError as exc:
             reason, last_error, retry_after = f"http_{exc.status_code}", exc, 0
             retryable = exc.status_code >= 500
-        LLM_ERRORS.labels(GROQ_MODEL, reason).inc()
+        LLM_ERRORS.labels(model, reason).inc()
         log(logging.WARNING, "llm call failed", request_id=request_id, attempt=attempt + 1,
             reason=reason, error=str(last_error)[:300])
         if not retryable or attempt == LLM_MAX_RETRIES:
             break
-        LLM_RETRIES.labels(GROQ_MODEL).inc()
+        LLM_RETRIES.labels(model).inc()
         await asyncio.sleep(max(retry_after, 0.5 * (2 ** attempt)))
 
     log(logging.ERROR, "llm unavailable after retries", request_id=request_id,
@@ -278,7 +295,10 @@ def health():
 @app.post("/generate")
 async def generate(request: GenerationRequest, http_request: Request):
     request_id = http_request.state.request_id
-    model_label = GROQ_MODEL if LLM_MODE == "groq" else "mock"
+    model = request.model or GROQ_MODEL
+    if model not in ALLOWED_MODELS:
+        raise HTTPException(status_code=400, detail=f"Model not allowed. Allowed: {sorted(ALLOWED_MODELS)}")
+    model_label = model if LLM_MODE == "groq" else "mock"
 
     # ---- abstention without calling the LLM
     relevant = [c for c in request.contexts if (c.score is None or c.score >= MIN_RELEVANCE_SCORE)]
@@ -316,12 +336,13 @@ async def generate(request: GenerationRequest, http_request: Request):
             + f"\n\nUser question:\n{request.question}\n\nProvide a grounded answer with source citations."},
     ]
 
-    answer, p_tok, c_tok, seconds = await call_llm(messages, request_id)
+    answer, p_tok, c_tok, seconds = await call_llm(messages, request_id, model)
 
     LLM_DURATION.labels(model_label, LLM_MODE).observe(seconds)
     LLM_TOKENS.labels(model_label, LLM_MODE, "prompt").inc(p_tok)
     LLM_TOKENS.labels(model_label, LLM_MODE, "completion").inc(c_tok)
-    cost = 0.0 if LLM_MODE == "mock" else (p_tok * PRICE_INPUT + c_tok * PRICE_OUTPUT) / 1_000_000
+    price_in, price_out = PRICES.get(model, (0.0, 0.0))
+    cost = 0.0 if LLM_MODE == "mock" else (p_tok * price_in + c_tok * price_out) / 1_000_000
     LLM_COST.labels(model_label, LLM_MODE).inc(cost)
 
     abstained = is_abstention(answer)
