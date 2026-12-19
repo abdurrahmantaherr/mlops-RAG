@@ -3,7 +3,7 @@
 Insurance policy wordings published by **UBL Insurers**
 (candidate dataset from the assignment: <https://ublinsurers.com/media/policy-wordings>).
 
-| File (place in `data/raw/`) | Product | Pages | Text extraction | Chunks (256 tok / 10 %) |
+| File (in `data/raw/`) | Product | Pages | Text extraction | Chunks (256 tok / 10 %) |
 |---|---|---:|---|---:|
 | `Motor-Insurance-Policy-Wording.pdf` | Private car (motor) | 3 | scanned -> OCR (Tesseract) | 18 |
 | `Home-Insurance-Policy-Wording.pdf` | Home / fire with endorsements | 14 | scanned -> OCR (Tesseract) | 34 |
@@ -12,8 +12,8 @@ Insurance policy wordings published by **UBL Insurers**
 
 Total: 4 documents, 59 pages, **154 chunks** in the `insurance_documents` Qdrant collection.
 
-The PDFs are not committed to git (third-party documents, ~10 MB). Download them from the
-URL above into `data/raw/` with exactly these file names, then run:
+The four PDFs (~10 MB) are included in this repository for coursework use only. They remain the
+property of UBL Insurers; the original source is the URL above. To index them, run:
 
 ```powershell
 python scripts\ingest_all.py

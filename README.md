@@ -107,7 +107,7 @@ replica is discovered automatically and receives traffic. Each response carries 
 Copy-Item .env.example .env
 notepad .env          # set GROQ_API_KEY (and optionally GROQ_MODEL)
 
-# 2. download the 4 policy PDFs into data\raw (see data\README.md)
+# 2. the 4 policy PDFs are already in data\raw (see data\README.md)
 
 # 3. build and start everything
 docker compose up --build -d
