@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,/ask,"CatchResponseError('HTTP 504: {""detail"":""retrieval service timed out""}')",20,2026-12-19T07:26:37Z,2026-12-19T07:26:46Z

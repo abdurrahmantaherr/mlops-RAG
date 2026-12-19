@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences,First Seen,Last Seen
+POST,/ask,"CatchResponseError('HTTP 502: {""detail"":""generation service error: <html>\\r\\n<head><title>502 Bad Gateway</title></head>\\r\\n<body>\\r\\n<center><h1>502 ')",1,2026-12-19T07:23:17Z,2026-12-19T07:23:17Z
