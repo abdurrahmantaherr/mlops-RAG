@@ -372,5 +372,5 @@ Findings:
   manual verification.
 * **Qdrant storage size** is not exported by Qdrant's Prometheus endpoint; the dashboard shows points,
   memory and replica health instead.
-* **Live URL.** The stack runs locally; Grafana must be exposed (tunnel or VM) for a public link.
+* **Live URL.** Grafana is published through an optional Cloudflare quick tunnel (README section 6). The URL is temporary: it changes on every start and works only while the host is running. A permanent URL needs a VM or a named tunnel.
 * Monitoring images use the `latest` tag that was pulled during development; pin versions for production.

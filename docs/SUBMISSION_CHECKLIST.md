@@ -100,7 +100,7 @@ See [REPORT.md](REPORT.md) for measured numbers.
 |---|---|
 | GitHub repository with source, diagram, Dockerfiles, Compose | ✅ <https://github.com/abdurrahmantaherr/mlops-RAG> (branch `main`) |
 | README: install, deploy, API, dataset, evaluation questions | ✅ |
-| Grafana / logging **Live URL** | ❌ manual: the stack runs locally; expose port 3000 with a tunnel (e.g. Cloudflare Tunnel / ngrok) or deploy to a VM on demo day |
+| Grafana / logging **Live URL** | 🟡 `docker compose --profile public up -d tunnel` gives a public read-only Grafana link (README section 6), tested from the public URL. **The URL changes on every start**: start it before submission / demo day and submit the URL it prints |
 | Load-testing scripts and results; evaluation scripts and results | ✅ |
 | Technical report | ✅ `docs/REPORT.md` |
 | Live demonstration | manual |

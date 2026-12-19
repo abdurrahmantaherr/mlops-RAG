@@ -256,6 +256,23 @@ python scripts\trace_request.py <request_id>
 python scripts\verify_dashboard.py     # every dashboard query is valid and returns data
 ```
 
+### Public Grafana link (live URL)
+
+An optional `tunnel` service (Cloudflare quick tunnel, no account needed) publishes Grafana on a
+temporary `https://<random>.trycloudflare.com` address:
+
+```powershell
+docker compose --profile public up -d tunnel     # start
+docker compose --profile public logs tunnel      # shows the URL; append /d/ragops-overview for the dashboard
+docker compose --profile public stop tunnel      # stop sharing
+```
+
+* The URL **changes on every start** and works only while this machine and Docker are running.
+* If `GRAFANA_ADMIN_PASSWORD` was never set, set a strong admin password before creating the Grafana
+  volume: the login page is public too.
+* Visitors cannot edit anything in Grafana, but they can read all metrics **and container logs**
+  (through Explore / the data source API). Stop the tunnel when it is not needed.
+
 ---
 
 ## 7. Load testing (Locust)

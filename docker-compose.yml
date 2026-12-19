@@ -207,6 +207,18 @@ services:
       - ./load-testing:/mnt/load-testing
     command: ["-f", "locustfile.py", "--host", "http://loadbalancer:8000"]
 
+  # ------------------------------------------------------------ public Grafana link (not started by default)
+  #   docker compose --profile public up -d tunnel
+  #   docker compose logs tunnel            ->  prints https://<random>.trycloudflare.com
+  # Exposes ONLY Grafana (anonymous visitors are read-only, but can read metrics and logs). The URL changes on every start,
+  # so there is no restart policy: a silent restart would invalidate a link already shared.
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    profiles: ["public"]
+    networks: [ragops]
+    restart: "no"
+    command: ["tunnel", "--no-autoupdate", "--url", "http://grafana:3000"]
+
 networks:
   ragops:
     name: ragops
