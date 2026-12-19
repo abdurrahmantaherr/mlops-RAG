@@ -1,0 +1,90 @@
+[
+  {
+    "n": 1,
+    "scenario": "Embedding replica fails",
+    "expected": "Requests routed to available replicas",
+    "passed": true,
+    "evidence": "stopped rag-ops2-embedding-1; 30 queries -> status counts {200: 30}",
+    "run_at": "2026-12-19 13:09"
+  },
+  {
+    "n": 2,
+    "scenario": "Gateway replica fails",
+    "expected": "Load balancer routes around the failed replica",
+    "passed": true,
+    "evidence": "before: 20 queries spread over {'172.19.0.12:8000': 10, '172.19.0.6:8000': 10}; stopped rag-ops2-gateway-1; 30 queries -> {200: 30}; upstreams tried (X-Upstream-Addr) {'172.19.0.12:8000': 30}",
+    "run_at": "2026-12-19 13:10"
+  },
+  {
+    "n": 3,
+    "scenario": "Qdrant node fails",
+    "expected": "Retrieval continues where replication permits",
+    "passed": true,
+    "evidence": "stopped qdrant-2; 20/20 searches returned 5 results (shard_number=3, replication_factor=2); shard states seen by the serving node: [(0, 'Active'), (0, 'Active'), (1, 'Active'), (2, 'Active')]",
+    "run_at": "2026-12-19 13:01"
+  },
+  {
+    "n": 4,
+    "scenario": "LLM API unavailable",
+    "expected": "Bounded retries and graceful error response",
+    "passed": true,
+    "evidence": "HTTP 503 after 1.8s, detail=generation service error: LLM API unavailable, please retry later; LLM attempts logged=3 (1 + 2 retries with 0.5 s / 1 s back-off), 'llm unavailable after retries' logged=True",
+    "run_at": "2026-12-19 13:01"
+  },
+  {
+    "n": 5,
+    "scenario": "Invalid document uploaded",
+    "expected": "Log failure without crashing ingestion",
+    "passed": true,
+    "evidence": "[('notes.txt', 400, 'Only PDF files are supported'), ('fake.pdf', 400, 'File is not a valid PDF (missing %PDF header)'), ('truncated.pdf', 422, 'Could not parse PDF: Stream has ended unexpectedly')]; ingestion health=200; vectors 154 -> 154",
+    "run_at": "2026-12-19 13:01"
+  },
+  {
+    "n": 6,
+    "scenario": "Duplicate document uploaded",
+    "expected": "Prevent duplicate indexing",
+    "passed": true,
+    "evidence": "HTTP 200 status=duplicate document_id=3b9719692ad6295ce6b69f67fcb2b630; vectors 154 -> 154",
+    "run_at": "2026-12-19 13:01"
+  },
+  {
+    "n": 7,
+    "scenario": "High concurrent load",
+    "expected": "Load balancing or controlled backpressure",
+    "passed": true,
+    "evidence": "gateway limited to 2 in-flight queries, 1 s queue timeout; 20 simultaneous -> {200: 2, 503: 18} (rejected requests get 503 + Retry-After instead of timeouts)",
+    "run_at": "2026-12-19 13:02"
+  },
+  {
+    "n": 8,
+    "scenario": "Relevant context unavailable",
+    "expected": "Abstain rather than generate unsupported answers",
+    "passed": true,
+    "evidence": "[('What is the price of Bitcoin today?', 200, True, {'prompt_tokens': 0, 'completion_tokens': 0}), ('How do I bake a chocolate cake?', 200, True, {'prompt_tokens': 0, 'completion_tokens': 0})] (0 tokens = the LLM was not called)",
+    "run_at": "2026-12-19 13:02"
+  },
+  {
+    "n": 9,
+    "scenario": "Online availability during ingestion",
+    "expected": "Queries keep succeeding while a document is (re)indexed",
+    "passed": true,
+    "evidence": "re-indexed Home-Insurance-Policy-Wording.pdf (34 chunks, 31s, OCR) while 4 users queried: 121 OK, 0 failed",
+    "run_at": "2026-12-19 13:02"
+  },
+  {
+    "n": 10,
+    "scenario": "Invalid request",
+    "expected": "Validation error (422), no crash",
+    "passed": true,
+    "evidence": "empty question -> 422; top_k=500 -> 422; malformed JSON -> 422",
+    "run_at": "2026-12-19 13:02"
+  },
+  {
+    "n": 11,
+    "scenario": "Service unavailable (all generation replicas down)",
+    "expected": "Graceful 5xx without hanging; NoHealthyReplicas alert fires",
+    "passed": true,
+    "evidence": "HTTP 502 in 4.1s (generation service error: 502 Bad Gateway 502 Bad Gateway ng); firing alerts for job=generation after ~40s: ['NoHealthyReplicas', 'ServiceDown']",
+    "run_at": "2026-12-19 13:11"
+  }
+]

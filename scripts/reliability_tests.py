@@ -3,7 +3,8 @@ Reliability & fault-tolerance tests (assignment section 9). Uses the simulated
 LLM (LLM_MODE=mock) except where the real LLM path matters, so it costs no
 Groq quota. Results: reliability/results.json and reliability/results.md
 
-    python scripts\\reliability_tests.py
+    python scripts\\reliability_tests.py              # all scenarios
+    python scripts\\reliability_tests.py --only 2 4   # re-run some; merged into the saved results
 
 Scenarios
   1. Embedding replica fails          -> requests routed to the surviving replica
@@ -15,12 +16,15 @@ Scenarios
   7. High concurrent load             -> backpressure (503 + Retry-After) instead of collapse
   8. Relevant context unavailable     -> abstains without calling the LLM
   9. Online availability during ingestion
- 10. Invalid request                   -> 422 validation error
+ 10. Invalid request                  -> 422 validation error
+ 11. Whole service unavailable        -> fast graceful error + NoHealthyReplicas alert fires
 """
 
+import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import threading
 import time
@@ -31,13 +35,16 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = ROOT / "reliability"
 GW = "http://localhost:8000"
+BOUNDARY = "----ragops"
 results = []
 
 
-def sh(*cmd, env=None, check=True):
+def sh(*cmd, env=None, check=True, both_streams=False):
     print("  $", " ".join(cmd))
-    return subprocess.run(cmd, cwd=ROOT, env=env, text=True, capture_output=True, check=check,
-                          encoding="utf-8", errors="replace").stdout.strip()
+    p = subprocess.run(cmd, cwd=ROOT, env=env, text=True, capture_output=True, check=check,
+                       encoding="utf-8", errors="replace")
+    # container logs: Python logging writes to stderr, so `docker logs` output arrives there
+    return (p.stdout + p.stderr).strip() if both_streams else p.stdout.strip()
 
 
 def http(method, url, payload=None, timeout=60, raw=None, headers=None):
@@ -66,8 +73,7 @@ def ask(q="What risks are covered under the motor insurance policy?", **kw):
 def burst(n, q=None, workers=8):
     with ThreadPoolExecutor(workers) as pool:
         res = list(pool.map(lambda _: ask(q) if q else ask(), range(n)))
-    codes = {}
-    served = {}
+    codes, served = {}, {}
     for code, _, headers in res:
         codes[code] = codes.get(code, 0) + 1
         s = headers.get("X-Upstream-Addr") or headers.get("x-upstream-addr")
@@ -76,9 +82,17 @@ def burst(n, q=None, workers=8):
     return codes, served
 
 
-def record(name, expected, passed, evidence):
-    print(f"[{'PASS' if passed else 'FAIL'}] {name}: {evidence}")
-    results.append({"scenario": name, "expected": expected, "passed": passed, "evidence": evidence})
+def short(text, n=160):
+    """One-line, HTML-free version of an error body for the results table."""
+    text = re.sub(r"<[^>]+>", " ", str(text))
+    return re.sub(r"\s+", " ", text).strip()[:n]
+
+
+def record(n, name, expected, passed, evidence):
+    evidence = short(evidence, 900)
+    print(f"[{'PASS' if passed else 'FAIL'}] {n}. {name}: {evidence}")
+    results.append({"n": n, "scenario": name, "expected": expected, "passed": bool(passed),
+                    "evidence": evidence, "run_at": time.strftime("%Y-%m-%d %H:%M")})
 
 
 def compose_env(**extra):
@@ -100,7 +114,7 @@ def wait_healthy(timeout=180):
     while time.time() < end:
         out = sh("docker", "compose", "ps", "--format", "{{.Name}} {{.Status}}")
         if "starting" not in out and "unhealthy" not in out:
-            time.sleep(5)  # nginx re-resolves every 5 s
+            time.sleep(6)  # nginx re-resolves every 5 s
             return
         time.sleep(3)
 
@@ -113,36 +127,47 @@ def points():
     return http("GET", "http://localhost:6333/collections/insurance_documents")[1]["result"]["points_count"]
 
 
-def main():
-    OUT.mkdir(exist_ok=True)
-    mock = compose_env(LLM_MODE="mock")
+def multipart(name, content, ctype="application/octet-stream"):
+    return (f"--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
+            f"Content-Type: {ctype}\r\n\r\n").encode() + content + f"\r\n--{BOUNDARY}--\r\n".encode()
 
-    # ---- baseline: 2 replicas of each stateless service, simulated LLM
-    scale(mock, gateway=2, embedding=2, retrieval=2, generation=2)
 
-    # 1. embedding replica failure
+def ingest(raw, query="", timeout=300):
+    return http("POST", f"http://localhost:8001/ingest{query}", raw=raw, timeout=timeout,
+                headers={"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"})
+
+
+MOCK = compose_env(LLM_MODE="mock")
+BASELINE = dict(gateway=2, embedding=2, retrieval=2, generation=2)
+
+
+# ---------------------------------------------------------------- scenarios
+def s1_embedding_replica():
     victim = container_names("embedding")[0]
     sh("docker", "stop", victim)
     time.sleep(2)
     codes, _ = burst(30)
     sh("docker", "start", victim)
-    record("Embedding replica fails", "Requests routed to available replicas",
+    wait_healthy()
+    record(1, "Embedding replica fails", "Requests routed to available replicas",
            codes.get(200, 0) == 30, f"stopped {victim}; 30 queries -> status counts {codes}")
 
-    # 2. gateway replica failure
-    wait_healthy()
-    codes_before, served_before = burst(20)
+
+def s2_gateway_replica():
+    _, served_before = burst(20)
     victim = container_names("gateway")[0]
     sh("docker", "stop", victim)
-    time.sleep(2)
+    time.sleep(2)  # the stopped replica is still in nginx's 5 s DNS cache -> worst case
     codes, served = burst(30)
     sh("docker", "start", victim)
-    record("Gateway replica fails", "Load balancer routes around the failed replica",
-           codes.get(200, 0) == 30,
-           f"before: 20 queries spread over {served_before}; stopped {victim}; 30 queries -> {codes} via {served}")
-
-    # 3. Qdrant node failure
     wait_healthy()
+    record(2, "Gateway replica fails", "Load balancer routes around the failed replica",
+           codes.get(200, 0) == 30,
+           f"before: 20 queries spread over {served_before}; stopped {victim}; 30 queries -> {codes}; "
+           f"upstreams tried (X-Upstream-Addr) {served}")
+
+
+def s3_qdrant_node():
     sh("docker", "stop", "rag-ops2-qdrant-2-1")
     time.sleep(3)
     ok = 0
@@ -152,83 +177,89 @@ def main():
         ok += code == 200 and body.get("total_results") == 5
     cluster = http("GET", "http://localhost:6333/collections/insurance_documents/cluster")[1]
     sh("docker", "start", "rag-ops2-qdrant-2-1")
-    record("Qdrant node fails", "Retrieval continues where replication permits",
+    wait_healthy()
+    record(3, "Qdrant node fails", "Retrieval continues where replication permits",
            ok == 20, f"stopped qdrant-2; {ok}/20 searches returned 5 results "
-                     f"(shard_number=3, replication_factor=2); peer status after stop: "
+                     f"(shard_number=3, replication_factor=2); shard states seen by the serving node: "
                      f"{[(s['shard_id'], s['state']) for s in cluster.get('result', {}).get('remote_shards', [])]}")
 
-    # 4. LLM API unavailable (real groq client pointed at a closed port)
-    broken = compose_env(LLM_MODE="groq", GROQ_BASE_URL="http://loadbalancer:9")
-    # GROQ_BASE_URL is passed through a temporary override file
-    override = ROOT / "reliability" / "llm-down.override.yml"
-    override.write_text("services:\n  generation:\n    environment:\n      GROQ_BASE_URL: http://loadbalancer:9\n")
-    sh("docker", "compose", "-f", "docker-compose.yml", "-f", str(override), "up", "-d", "--no-build",
-       "--scale", "generation=1", "generation", env=broken)
-    wait_healthy()
-    t0 = time.time()
-    code, body, _ = ask()
-    elapsed = time.time() - t0
-    gen = container_names("generation")[0]
-    logs = sh("docker", "logs", "--since", "2m", gen, check=False)
-    attempts = logs.count('"llm call failed"')
-    record("LLM API unavailable", "Bounded retries and graceful error response",
-           code in (502, 503) and 1 < attempts <= 3,
-           f"HTTP {code} after {elapsed:.1f}s, body={body}, LLM attempts logged={attempts} (max 3)")
-    override.unlink()
-    scale(mock, gateway=2, embedding=2, retrieval=2, generation=2)
 
-    # 5. invalid documents
+def s4_llm_unavailable():
+    # real Groq client pointed at a closed port, via a temporary compose override file
+    override = OUT / "llm-down.override.yml"
+    override.write_text("services:\n  generation:\n    environment:\n      GROQ_BASE_URL: http://loadbalancer:9\n")
+    try:
+        sh("docker", "compose", "-f", "docker-compose.yml", "-f", str(override), "up", "-d", "--no-build",
+           "--scale", "generation=1", "generation", env=compose_env(LLM_MODE="groq"))
+        wait_healthy()
+        t0 = time.time()
+        code, body, _ = ask()
+        elapsed = time.time() - t0
+        gen = container_names("generation")[0]
+        logs = sh("docker", "logs", "--since", "2m", gen, check=False, both_streams=True)
+        attempts = logs.count('"llm call failed"')
+        gave_up = '"llm unavailable after retries"' in logs
+    finally:
+        override.unlink(missing_ok=True)
+    record(4, "LLM API unavailable", "Bounded retries and graceful error response",
+           code in (502, 503) and attempts == 3 and gave_up,
+           f"HTTP {code} after {elapsed:.1f}s, detail={body.get('detail')}; LLM attempts logged={attempts} "
+           f"(1 + 2 retries with 0.5 s / 1 s back-off), 'llm unavailable after retries' logged={gave_up}")
+    scale(MOCK, **BASELINE)
+
+
+def s5_invalid_documents():
     before = points()
     bad = []
     for name, content in [("notes.txt", b"hello"), ("fake.pdf", b"not a pdf at all"),
                           ("truncated.pdf", (ROOT / "data/raw/Home-Insurance-Policy-Wording.pdf").read_bytes()[:3000])]:
-        boundary = "----ragops"
-        raw = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
-               f"Content-Type: application/octet-stream\r\n\r\n").encode() + content + f"\r\n--{boundary}--\r\n".encode()
-        code, body, _ = http("POST", "http://localhost:8001/ingest", raw=raw,
-                             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        code, body, _ = ingest(multipart(name, content), timeout=60)
         bad.append((name, code, body.get("detail")))
     health = http("GET", "http://localhost:8001/health")[0]
-    record("Invalid document uploaded", "Log failure without crashing ingestion",
-           all(400 <= c < 500 for _, c, _ in bad) and health == 200 and points() == before,
-           f"{bad}; ingestion health={health}; vectors unchanged={points() == before}")
+    after = points()
+    record(5, "Invalid document uploaded", "Log failure without crashing ingestion",
+           all(400 <= c < 500 for _, c, _ in bad) and health == 200 and after == before,
+           f"{bad}; ingestion health={health}; vectors {before} -> {after}")
 
-    # 6. duplicate document
+
+def s6_duplicate_document():
+    before = points()
     pdf = ROOT / "data/raw/Motor-Insurance-Policy-Wording.pdf"
-    boundary = "----ragops"
-    raw = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{pdf.name}\"\r\n"
-           f"Content-Type: application/pdf\r\n\r\n").encode() + pdf.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-    code, body, _ = http("POST", "http://localhost:8001/ingest", raw=raw, timeout=300,
-                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    record("Duplicate document uploaded", "Prevent duplicate indexing",
-           code == 200 and body.get("status") == "duplicate" and points() == before,
-           f"HTTP {code} status={body.get('status')} document_id={body.get('document_id')}; vectors {before} -> {points()}")
+    code, body, _ = ingest(multipart(pdf.name, pdf.read_bytes(), "application/pdf"))
+    after = points()
+    record(6, "Duplicate document uploaded", "Prevent duplicate indexing",
+           code == 200 and body.get("status") == "duplicate" and after == before,
+           f"HTTP {code} status={body.get('status')} document_id={body.get('document_id')}; vectors {before} -> {after}")
 
-    # 7. high concurrent load -> backpressure
+
+def s7_backpressure():
     tight = compose_env(LLM_MODE="mock", GATEWAY_MAX_CONCURRENT="2", MOCK_LLM_LATENCY_SECONDS="3")
-    override = ROOT / "reliability" / "backpressure.override.yml"
+    override = OUT / "backpressure.override.yml"
     override.write_text("services:\n  gateway:\n    environment:\n      QUEUE_TIMEOUT_SECONDS: \"1\"\n")
-    sh("docker", "compose", "-f", "docker-compose.yml", "-f", str(override), "up", "-d", "--no-build",
-       "--scale", "gateway=1", "--scale", "generation=1", "gateway", "generation", env=tight)
-    wait_healthy()
-    codes, _ = burst(20, workers=20)
-    override.unlink()
-    record("High concurrent load", "Load balancing or controlled backpressure",
+    try:
+        sh("docker", "compose", "-f", "docker-compose.yml", "-f", str(override), "up", "-d", "--no-build",
+           "--scale", "gateway=1", "--scale", "generation=1", "gateway", "generation", env=tight)
+        wait_healthy()
+        codes, _ = burst(20, workers=20)
+    finally:
+        override.unlink(missing_ok=True)
+    record(7, "High concurrent load", "Load balancing or controlled backpressure",
            codes.get(503, 0) > 0 and codes.get(200, 0) > 0 and not any(c in codes for c in (0, 500)),
            f"gateway limited to 2 in-flight queries, 1 s queue timeout; 20 simultaneous -> {codes} "
            f"(rejected requests get 503 + Retry-After instead of timeouts)")
-    scale(mock, gateway=2, embedding=2, retrieval=2, generation=2)
+    scale(MOCK, **BASELINE)
 
-    # 8. relevant context unavailable -> abstain
+
+def s8_no_context():
     out = []
     for q in ["What is the price of Bitcoin today?", "How do I bake a chocolate cake?"]:
         code, body, _ = ask(q)
         out.append((q, code, body.get("abstained"), body.get("usage")))
-    record("Relevant context unavailable", "Abstain rather than generate unsupported answers",
-           all(c == 200 and a for _, c, a, _ in out),
-           f"{out} (0 tokens = the LLM was not called)")
+    record(8, "Relevant context unavailable", "Abstain rather than generate unsupported answers",
+           all(c == 200 and a for _, c, a, _ in out), f"{out} (0 tokens = the LLM was not called)")
 
-    # 9. online availability during ingestion
+
+def s9_ingestion_while_querying():
     stop = threading.Event()
     stats = {"ok": 0, "fail": 0}
 
@@ -242,27 +273,26 @@ def main():
         t.start()
     t0 = time.time()
     pdf = ROOT / "data/raw/Home-Insurance-Policy-Wording.pdf"
-    raw = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{pdf.name}\"\r\n"
-           f"Content-Type: application/pdf\r\n\r\n").encode() + pdf.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
-    code, body, _ = http("POST", "http://localhost:8001/ingest?force=true", raw=raw, timeout=600,
-                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    code, body, _ = ingest(multipart(pdf.name, pdf.read_bytes(), "application/pdf"), "?force=true", timeout=600)
     dur = time.time() - t0
     stop.set()
     for t in threads:
         t.join()
-    record("Online availability during ingestion", "Queries keep succeeding while a document is (re)indexed",
+    record(9, "Online availability during ingestion", "Queries keep succeeding while a document is (re)indexed",
            code == 200 and stats["fail"] == 0 and stats["ok"] > 0,
            f"re-indexed {body.get('document_name')} ({body.get('total_chunks')} chunks, {dur:.0f}s, OCR) "
            f"while 4 users queried: {stats['ok']} OK, {stats['fail']} failed")
 
-    # 10. invalid requests
-    c1, b1, _ = http("POST", f"{GW}/ask", {"question": ""})
-    c2, b2, _ = http("POST", f"{GW}/ask", {"question": "x", "top_k": 500})
-    c3, b3, _ = http("POST", f"{GW}/ask", raw=b"{not json", headers={"Content-Type": "application/json"})
-    record("Invalid request", "Validation error (422), no crash",
+
+def s10_invalid_request():
+    c1, _, _ = http("POST", f"{GW}/ask", {"question": ""})
+    c2, _, _ = http("POST", f"{GW}/ask", {"question": "x", "top_k": 500})
+    c3, _, _ = http("POST", f"{GW}/ask", raw=b"{not json", headers={"Content-Type": "application/json"})
+    record(10, "Invalid request", "Validation error (422), no crash",
            c1 == c2 == c3 == 422, f"empty question -> {c1}; top_k=500 -> {c2}; malformed JSON -> {c3}")
 
-    # 11. a whole service unavailable -> fast graceful error + alerts fire
+
+def s11_service_down_alert():
     victims = container_names("generation")
     for v in victims:
         sh("docker", "stop", v)
@@ -279,24 +309,57 @@ def main():
     for v in victims:
         sh("docker", "start", v)
     wait_healthy()
-    record("Service unavailable (all generation replicas down)",
+    record(11, "Service unavailable (all generation replicas down)",
            "Graceful 5xx without hanging; NoHealthyReplicas alert fires",
            code in (502, 503) and fail_fast < 10 and "NoHealthyReplicas" in firing,
-           f"HTTP {code} in {fail_fast:.1f}s ({body.get('detail')}); firing alerts for job=generation after "
-           f"~{waited}s: {sorted(firing)}")
+           f"HTTP {code} in {fail_fast:.1f}s ({short(body.get('detail'), 60)}); firing alerts for "
+           f"job=generation after ~{waited}s: {sorted(firing)}")
 
-    # restore default topology (1 replica, real LLM from .env)
-    sh("docker", "compose", "up", "-d", "--no-build", "--scale", "gateway=1", "--scale", "embedding=1",
-       "--scale", "retrieval=1", "--scale", "generation=1", env=compose_env(LLM_MODE=os.environ.get("LLM_MODE_RESTORE", "groq")))
 
-    (OUT / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
-    lines = ["# Reliability test results", "", f"Run at {time.strftime('%Y-%m-%d %H:%M')} by `scripts/reliability_tests.py`.", "",
-             "| # | Scenario | Expected behaviour | Result | Evidence |", "|---|---|---|---|---|"]
-    for i, r in enumerate(results, 1):
-        ev = str(r["evidence"]).replace("|", "\\|")
-        lines.append(f"| {i} | {r['scenario']} | {r['expected']} | {'PASS' if r['passed'] else 'FAIL'} | {ev} |")
+SCENARIOS = {1: s1_embedding_replica, 2: s2_gateway_replica, 3: s3_qdrant_node, 4: s4_llm_unavailable,
+             5: s5_invalid_documents, 6: s6_duplicate_document, 7: s7_backpressure, 8: s8_no_context,
+             9: s9_ingestion_while_querying, 10: s10_invalid_request, 11: s11_service_down_alert}
+
+
+def save():
+    path = OUT / "results.json"
+    merged = {}
+    if path.exists():
+        for r in json.loads(path.read_text(encoding="utf-8")):
+            if "n" in r:
+                merged[r["n"]] = r
+    for r in results:
+        merged[r["n"]] = r
+    rows = [merged[k] for k in sorted(merged)]
+    path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    lines = ["# Reliability test results", "",
+             "Produced by `scripts/reliability_tests.py` (simulated LLM except scenario 4, which uses the "
+             "real Groq client pointed at an unreachable address).", "",
+             "| # | Scenario | Expected behaviour | Result | Evidence | Run at |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        ev = short(r["evidence"], 900).replace("|", "\\|")
+        lines.append(f"| {r['n']} | {r['scenario']} | {r['expected']} | {'PASS' if r['passed'] else 'FAIL'} "
+                     f"| {ev} | {r.get('run_at', '')} |")
     (OUT / "results.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"\n{sum(r['passed'] for r in results)}/{len(results)} scenarios passed")
+    print(f"\n{sum(r['passed'] for r in rows)}/{len(rows)} scenarios passing in {path}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--only", type=int, nargs="+", help="scenario numbers to run (default: all)")
+    args = ap.parse_args()
+    OUT.mkdir(exist_ok=True)
+    scale(MOCK, **BASELINE)  # baseline: 2 replicas of each stateless service, simulated LLM
+    try:
+        for n in sorted(args.only or SCENARIOS):
+            print(f"\n=== scenario {n}")
+            SCENARIOS[n]()
+    finally:
+        # restore default topology (1 replica, real LLM from .env)
+        sh("docker", "compose", "up", "-d", "--no-build", "--scale", "gateway=1", "--scale", "embedding=1",
+           "--scale", "retrieval=1", "--scale", "generation=1",
+           env=compose_env(LLM_MODE=os.environ.get("LLM_MODE_RESTORE", "groq")))
+        save()
 
 
 if __name__ == "__main__":
