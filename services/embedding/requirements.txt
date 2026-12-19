@@ -1,0 +1,5 @@
+fastapi
+uvicorn[standard]
+fastembed
+qdrant-client
+prometheus-client

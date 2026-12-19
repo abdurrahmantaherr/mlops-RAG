@@ -1,0 +1,31 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["prometheus:9090"]
+
+  - job_name: "ragops-gateway"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["gateway:8000"]
+
+  - job_name: "ragops-ingestion"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["ingestion:8001"]
+
+  - job_name: "ragops-embedding"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["embedding:8002"]
+  # Monitor RAG Retrieval Service
+  - job_name: "ragops-retrieval"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["retrieval:8003"]
+  - job_name: "ragops-generation"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["generation:8004"]

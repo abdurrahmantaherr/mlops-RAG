@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+pypdf
+python-multipart
+pymupdf
+pytesseract
+pillow
+httpx
+prometheus-client
