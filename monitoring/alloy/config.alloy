@@ -1,20 +1,52 @@
+// Grafana Alloy: ship Docker container logs to Loki
+// --------------------------------------------------
+// Labels added to every log stream:
+//   service   = docker compose service name (gateway, retrieval, ...)
+//   container = container name (one per replica, e.g. rag-ops2-gateway-2)
+//   level     = parsed from our JSON logs (info / warning / error)
 
-// Discover Docker containers
 discovery.docker "containers" {
-  host = "unix:///var/run/docker.sock"
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "10s"
 }
 
-// Collect logs from discovered containers
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "compose_project"
+  }
+}
+
 loki.source.docker "containers" {
-  host       = "unix:///var/run/docker.sock"
-  targets    = discovery.docker.containers.targets
-  labels     = {
-    job = "docker",
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  labels        = { job = "docker" }
+  forward_to    = [loki.process.json.receiver]
+}
+
+// Extract the "level" field from JSON log lines (non-JSON lines pass through)
+loki.process "json" {
+  stage.json {
+    expressions = { level = "level" }
+  }
+  stage.labels {
+    values = { level = "" }
   }
   forward_to = [loki.write.local.receiver]
 }
 
-// Send logs to Loki
 loki.write "local" {
   endpoint {
     url = "http://loki:3100/loki/api/v1/push"

@@ -1,0 +1,58 @@
+groups:
+  - name: ragops-alerts
+    rules:
+      # 1. Service unavailability
+      - alert: ServiceDown
+        expr: up{job=~"gateway|ingestion|embedding|retrieval|generation|qdrant"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} instance {{ $labels.instance }} is down"
+          description: "Prometheus could not scrape {{ $labels.instance }} for 30 seconds."
+
+      - alert: NoHealthyReplicas
+        expr: sum by (job) (up{job=~"gateway|embedding|retrieval|generation"}) == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "All replicas of {{ $labels.job }} are down"
+
+      # 2. High end-to-end latency (P95 over 5 minutes)
+      - alert: HighQueryLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(ragops_query_duration_seconds_bucket[5m]))) > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P95 end-to-end RAG latency is {{ $value | humanizeDuration }} (> 10s)"
+
+      # 3. High error rate (5xx responses on the public API)
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(ragops_http_requests_total{service="gateway",endpoint="/ask",status=~"5.."}[5m]))
+            / clamp_min(sum(rate(ragops_http_requests_total{service="gateway",endpoint="/ask"}[5m])), 1e-9) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway /ask error rate is {{ $value | humanizePercentage }} (> 5%)"
+
+      # 4. LLM provider problems
+      - alert: LLMApiFailures
+        expr: sum(increase(ragops_llm_errors_total[5m])) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM API failed {{ $value }} times in 5 minutes (rate limits / outages)"
+
+      # 5. Qdrant replication degraded
+      - alert: QdrantDeadReplicas
+        expr: max(collection_dead_replicas) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Qdrant has dead shard replicas - cluster is running degraded"

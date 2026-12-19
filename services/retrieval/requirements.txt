@@ -1,5 +1,5 @@
 fastapi
 uvicorn[standard]
-fastembed
+httpx
 qdrant-client
 prometheus-client

@@ -1,31 +1,52 @@
 global:
-  scrape_interval: 15s
+  scrape_interval: 5s
+  evaluation_interval: 15s
 
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+# dns_sd_configs (type A) asks Docker's DNS for *all* IPs behind a service
+# name, so every replica created with --scale is scraped individually.
 scrape_configs:
-  - job_name: "prometheus"
+  - job_name: prometheus
     static_configs:
-      - targets: ["prometheus:9090"]
+      - targets: ["localhost:9090"]
 
-  - job_name: "ragops-gateway"
-    metrics_path: "/metrics"
-    static_configs:
-      - targets: ["gateway:8000"]
+  - job_name: gateway
+    dns_sd_configs:
+      - names: [gateway]
+        type: A
+        port: 8000
+        refresh_interval: 10s
 
-  - job_name: "ragops-ingestion"
-    metrics_path: "/metrics"
-    static_configs:
-      - targets: ["ingestion:8001"]
+  - job_name: ingestion
+    dns_sd_configs:
+      - names: [ingestion]
+        type: A
+        port: 8001
+        refresh_interval: 10s
 
-  - job_name: "ragops-embedding"
-    metrics_path: "/metrics"
+  - job_name: embedding
+    dns_sd_configs:
+      - names: [embedding]
+        type: A
+        port: 8002
+        refresh_interval: 10s
+
+  - job_name: retrieval
+    dns_sd_configs:
+      - names: [retrieval]
+        type: A
+        port: 8003
+        refresh_interval: 10s
+
+  - job_name: generation
+    dns_sd_configs:
+      - names: [generation]
+        type: A
+        port: 8004
+        refresh_interval: 10s
+
+  - job_name: qdrant
     static_configs:
-      - targets: ["embedding:8002"]
-  # Monitor RAG Retrieval Service
-  - job_name: "ragops-retrieval"
-    metrics_path: "/metrics"
-    static_configs:
-      - targets: ["retrieval:8003"]
-  - job_name: "ragops-generation"
-    metrics_path: "/metrics"
-    static_configs:
-      - targets: ["generation:8004"]
+      - targets: ["qdrant-1:6333", "qdrant-2:6333", "qdrant-3:6333"]

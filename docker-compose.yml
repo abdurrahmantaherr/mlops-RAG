@@ -1,113 +1,220 @@
+# RAGOps - Scalable RAG system for insurance policy Q&A
+#
+#   docker compose up --build -d                       # everything, 1 replica each
+#   docker compose up -d --scale gateway=2 --scale embedding=2 --scale retrieval=2 --scale generation=2
+#
+# All user traffic enters through the `loadbalancer` (nginx). Services talk to
+# each other through it too, so every replica of every service receives traffic.
+
+x-app-defaults: &app-defaults
+  restart: unless-stopped
+  networks: [ragops]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-qdrant-node: &qdrant-node
+  image: qdrant/qdrant:v1.20.3
+  restart: unless-stopped
+  networks: [ragops]
+  environment:
+    QDRANT__CLUSTER__ENABLED: "true"
+    QDRANT__CLUSTER__P2P__PORT: "6335"
+    QDRANT__LOG_LEVEL: INFO
+  healthcheck:
+    # the image has bash but no curl: use bash's /dev/tcp to call /readyz
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q 200"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+
 services:
 
-  gateway:
-    build:
-      context: ./services/gateway
-    container_name: ragops-gateway
-    ports:
-      - "8000:8000"
-    environment:
-      RETRIEVAL_URL: http://retrieval:8003
-      GENERATION_URL: http://generation:8004
-    depends_on:
-      - retrieval
-      - generation
-
-  qdrant:
-    image: qdrant/qdrant:latest
-    container_name: ragops-qdrant
-    ports:
-      - "6333:6333"
-      - "6334:6334"
+  # ------------------------------------------------------------ load balancer
+  loadbalancer:
+    <<: *app-defaults
+    image: nginx:1.28-alpine
     volumes:
-      - qdrant_storage:/qdrant/storage
-  ingestion:
-    build:
-      context: ./services/ingestion
-    container_name: ragops-ingestion
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     ports:
-      - "8001:8001"
-    environment:
-      EMBEDDING_URL: http://embedding:8002
+      - "8000:8000"   # gateway  (public API)
+      - "8001:8001"   # ingestion
+      - "8002:8002"   # embedding
+      - "8003:8003"   # retrieval
+      - "8004:8004"   # generation
+      - "6333:6333"   # qdrant cluster (REST + dashboard)
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/lb-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # ------------------------------------------------------------ vector database (3-node cluster)
+  qdrant-1:
+    <<: *qdrant-node
+    command: ["./entrypoint.sh", "--uri", "http://qdrant-1:6335"]
+    volumes:
+      - qdrant_node1:/qdrant/storage
+
+  qdrant-2:
+    <<: *qdrant-node
+    command: ["./entrypoint.sh", "--bootstrap", "http://qdrant-1:6335", "--uri", "http://qdrant-2:6335"]
+    volumes:
+      - qdrant_node2:/qdrant/storage
     depends_on:
-      - embedding
-  embedding:
-    build:
-      context: ./services/embedding
-    container_name: ragops-embedding
-    ports:
-      - "8002:8002"
-    environment:
-      QDRANT_URL: http://qdrant:6333
+      qdrant-1: { condition: service_healthy }
+
+  qdrant-3:
+    <<: *qdrant-node
+    command: ["./entrypoint.sh", "--bootstrap", "http://qdrant-1:6335", "--uri", "http://qdrant-3:6335"]
+    volumes:
+      - qdrant_node3:/qdrant/storage
     depends_on:
-      - qdrant
+      qdrant-1: { condition: service_healthy }
+
+  # ------------------------------------------------------------ online pipeline
+  gateway:
+    <<: *app-defaults
+    build: ./services/gateway
+    environment:
+      RETRIEVAL_URL: http://loadbalancer:8003
+      GENERATION_URL: http://loadbalancer:8004
+      RETRIEVAL_TIMEOUT_SECONDS: "15"
+      GENERATION_TIMEOUT_SECONDS: "120"
+      MAX_RETRIES: "2"
+      MAX_CONCURRENT_QUERIES: "${GATEWAY_MAX_CONCURRENT:-64}"
+      QUEUE_TIMEOUT_SECONDS: "30"
+
   retrieval:
-    build:
-      context: ./services/retrieval
-    container_name: ragops-retrieval
-    ports:
-      - "8003:8003"
+    <<: *app-defaults
+    build: ./services/retrieval
     environment:
-      QDRANT_URL: http://qdrant:6333
-    depends_on:
-      - qdrant
+      QDRANT_URL: http://loadbalancer:6333
+      QDRANT_COLLECTION: insurance_documents
+      EMBEDDING_URL: http://loadbalancer:8002
+      EMBEDDING_TIMEOUT_SECONDS: "10"
+      MAX_RETRIES: "2"
+
+  embedding:
+    <<: *app-defaults
+    build: ./services/embedding
+    environment:
+      QDRANT_URL: http://loadbalancer:6333
+      QDRANT_COLLECTION: insurance_documents
+      QDRANT_SHARDS: "3"
+      QDRANT_REPLICATION: "2"
+      OMP_NUM_THREADS: "2"
+
   generation:
-    build:
-      context: ./services/generation
-    container_name: ragops-generation
-    ports:
-      - "8004:8004"
-    env_file:
-      - .env
+    <<: *app-defaults
+    build: ./services/generation
+    environment:
+      # secrets come from .env (never committed); see .env.example
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      LLM_MODE: ${LLM_MODE:-groq}
+      MOCK_LLM_LATENCY_SECONDS: ${MOCK_LLM_LATENCY_SECONDS:-1.0}
+      LLM_TIMEOUT_SECONDS: "30"
+      LLM_MAX_RETRIES: "2"
+      MIN_RELEVANCE_SCORE: ${MIN_RELEVANCE_SCORE:-0.30}
+      LLM_PRICE_INPUT_PER_M: ${LLM_PRICE_INPUT_PER_M:-0.33}
+      LLM_PRICE_OUTPUT_PER_M: ${LLM_PRICE_OUTPUT_PER_M:-0.71}
+
+  # ------------------------------------------------------------ offline pipeline
+  ingestion:
+    <<: *app-defaults
+    build: ./services/ingestion
+    environment:
+      EMBEDDING_URL: http://loadbalancer:8002
+      CHUNK_TOKENS: ${CHUNK_TOKENS:-256}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-0.10}
+      EMBED_BATCH_SIZE: "32"
+      EMBED_CONCURRENCY: "4"
+
+  # ------------------------------------------------------------ monitoring stack (independent)
   prometheus:
+    <<: *app-defaults
     image: prom/prometheus:latest
-    container_name: ragops-prometheus
     ports:
       - "9090:9090"
     volumes:
-      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
-    depends_on:
-      - gateway
+      - "--storage.tsdb.retention.time=15d"
+      - "--web.enable-lifecycle"
 
   grafana:
+    <<: *app-defaults
     image: grafana/grafana:latest
-    container_name: ragops-grafana
     ports:
       - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      # read-only anonymous access so the dashboard can be shared as a live URL
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     volumes:
       - grafana_data:/var/lib/grafana
-    depends_on:
-      - prometheus
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
   loki:
+    <<: *app-defaults
     image: grafana/loki:3.7.0
-    container_name: ragops-loki
     ports:
       - "3100:3100"
     command:
       - "-config.file=/etc/loki/local-config.yaml"
     volumes:
-      - ./monitoring/loki/loki-config.yaml:/etc/loki/local-config.yaml
+      - ./monitoring/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
       - loki_data:/loki
 
   alloy:
+    <<: *app-defaults
     image: grafana/alloy:latest
-    container_name: ragops-alloy
     ports:
       - "12345:12345"
     volumes:
-      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     command:
       - "run"
       - "--server.http.listen-addr=0.0.0.0:12345"
       - "/etc/alloy/config.alloy"
-    depends_on:
-      - loki
+
+  # ------------------------------------------------------------ load testing (not started by default)
+  #   docker compose run --rm locust -f locustfile.py --host http://loadbalancer:8000 --headless -u 10 -r 5 -t 60s
+  #   docker compose --profile loadtest up locust-ui   ->  http://localhost:8089
+  locust:
+    build: ./load-testing
+    profiles: ["loadtest"]
+    networks: [ragops]
+    volumes:
+      - ./load-testing:/mnt/load-testing
+
+  locust-ui:
+    build: ./load-testing
+    profiles: ["loadtest"]
+    networks: [ragops]
+    ports:
+      - "8089:8089"
+    volumes:
+      - ./load-testing:/mnt/load-testing
+    command: ["-f", "locustfile.py", "--host", "http://loadbalancer:8000"]
+
+networks:
+  ragops:
+    name: ragops
+
 volumes:
-  qdrant_storage:
+  qdrant_node1:
+  qdrant_node2:
+  qdrant_node3:
   prometheus_data:
   grafana_data:
   loki_data:

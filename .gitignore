@@ -25,4 +25,8 @@ Thumbs.db
 coverage/
 htmlcov/
 
-.env
+# Dataset PDFs (third-party documents, ~10 MB). Download instructions: data/README.md
+data/raw/*.pdf
+
+# Locust scratch runs (the matrix results in load-testing/results/matrix are kept)
+load-testing/results/smoke/
